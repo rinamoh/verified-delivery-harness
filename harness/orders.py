@@ -1,0 +1,49 @@
+"""What happens to an order after submit_order accepts it (brief items 2 to 8).
+
+The order moves through the states that order_status reports:
+  queued -> discovering -> building -> testing -> deploying -> live   (or failed)
+
+Status on 14 Dec: only the first part is built. Discovery reads the brief and
+saves it; the stages after it (the questions to people, the mold, the stage loop
+with coding agents, the examiner's checks, the gate, deployment) are built next
+and plug in here. Until then an order stops with a clear "failed" note, which
+order_status reports, instead of pretending to be live.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from .records import Records
+from .router import Router
+from .store import Store
+from .world import WorldClient
+
+
+class OrderPipeline:
+    def __init__(self, store: Store, records: Records, router: Router, workdir: Path):
+        self.store = store
+        self.records = records
+        self.router = router
+        self.workdir = workdir
+
+    def product_dir(self, product_id: str) -> Path:
+        d = self.workdir / "products" / product_id
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    async def __call__(self, order: dict[str, Any]) -> None:
+        oid = order["order_id"]
+        world = WorldClient(order["world"]["mcp_url"], order["world"]["factory_token"])
+        try:
+            self.store.set_order_state(oid, "discovering", stage="brief", note="reading the world brief")
+            brief = await world.call("world_brief")
+            (self.product_dir(order["product_id"]) / f"brief-{oid}.json").write_text(
+                json.dumps(brief, indent=2, ensure_ascii=False))
+            # Next: discovery questions -> mold; stage loop; examiner checks; gate; deploy; mark_build_complete.
+            self.store.set_order_state(oid, "failed", stage="discovery",
+                                       note="brief saved; discovery questions and build stages are not built yet")
+        finally:
+            await world.close()
