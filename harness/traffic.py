@@ -7,7 +7,7 @@ Every version speaks the same small "app contract":
     POST /deliver  -> 200 {"status": "handled|deferred|rejected", "summary": "..."}
                       body: {product_id, request_id, kind, virtual_now, payload}
 
-The router knows which version is live (products.live_version in the store) and
+The traffic channel knows which version is live (products.live_version in the store) and
 passes each delivery to it.
 
 Blue-green change-over (Fowler 2010), in four steps:
@@ -52,7 +52,7 @@ class Running:
     drained: asyncio.Event = field(default_factory=asyncio.Event)
 
 
-class Router:
+class Traffic:
     def __init__(self, store: Store, health_timeout_s: float = 60.0):
         self.store = store
         self.health_timeout_s = health_timeout_s
@@ -131,8 +131,10 @@ class Router:
         await self._client.aclose()
 
     # ---------- traffic channel ----------
-    async def forward(self, product_id: str, delivery: dict[str, Any], timeout_s: float) -> tuple[dict[str, Any], str]:
-        """Send one delivery to the version that is live right now. Returns (app answer, version that served it)."""
+    async def forward(self, product_id: str, delivery: dict[str, Any], timeout_s: float,
+                      path: str = "/deliver") -> tuple[dict[str, Any], str]:
+        """Send one delivery (or, with path="/webhook", one event) to the version that is live right now.
+        Returns (app answer, version that served it)."""
         version = self.store.live_version(product_id)
         if version is None:
             raise LookupError(f"no live version for product {product_id}")
@@ -146,7 +148,7 @@ class Router:
         run.inflight += 1
         run.drained.clear()
         try:
-            r = await self._client.post(f"{run.base_url}/deliver", json=delivery, timeout=timeout_s)
+            r = await self._client.post(f"{run.base_url}{path}", json=delivery, timeout=timeout_s)
             r.raise_for_status()
             return r.json(), version
         finally:

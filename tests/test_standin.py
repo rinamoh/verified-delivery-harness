@@ -14,7 +14,7 @@ def test_standin_contract_check_and_order_reach_the_harness(tmp_path):
         holder = {}
 
         async def pipeline(order):
-            await OrderPipeline(holder["door"].store, holder["door"].records, holder["door"].router,
+            await OrderPipeline(holder["door"].store, holder["door"].records, holder["door"].traffic,
                                 tmp_path / "work")(order)
 
         async with running_frontdoor(tmp_path, pipeline=pipeline) as (door, c):

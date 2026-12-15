@@ -1,4 +1,4 @@
-"""Calls a harness front door the way Sim Hours does: signed JSON-RPC over HTTP.
+"""Calls a harness front door the way Sim Hours does: JSON-RPC over HTTP, signed with Standard Webhooks headers.
 
 TEST TOOL ONLY. This is our own stand-in for Sim Hours, written from the
 contract in the Week 2 brief, so the harness can be tested before Sim Hours
@@ -29,14 +29,14 @@ class FrontDoorClient:
     async def close(self) -> None:
         await self._http.aclose()
 
-    async def raw(self, obj: dict[str, Any], sign: bool = True, secret: str | None = None) -> httpx.Response:
+    async def raw(self, obj: dict[str, Any], sign: bool = True, secret: str | None = None,
+                  msg_id: str | None = None, ts: int | None = None) -> httpx.Response:
         body = json.dumps(obj).encode()
         headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
                    "Mcp-Protocol-Version": PROTOCOL_VERSION}
         if sign:
             s = secret or self.secret
-            headers["Authorization"] = f"Bearer {s}"
-            headers["X-SimHours-Signature"] = signature.sign(s, body)
+            headers.update(signature.sign(s, body, msg_id=msg_id, ts=ts))
         return await self._http.post(self.url, content=body, headers=headers)
 
     async def rpc(self, method: str, params: dict[str, Any]) -> Any:

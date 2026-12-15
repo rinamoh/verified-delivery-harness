@@ -192,38 +192,47 @@ class HaldenWorld:
         m = self.mcp
 
         @m.tool(structured_output=True)
-        def world_brief() -> dict[str, Any]:
+        def view() -> dict[str, Any]:
+            """The brief, the people, virtual time and phase (web brief, 15 Dec)."""
             self._factory_only()
-            return {"client_name": "Halden Trail", "request_text": CLIENT_REQUEST,
-                    "people": [{"person_id": k, "name": v["name"], "role": v["role"], "ask_about": v["ask_about"]}
-                               for k, v in PEOPLE.items()]}
+            return {"client_name": "Halden Trail", "brief": CLIENT_REQUEST,
+                    "people": [{"id": k, "name": v["name"], "role": v["role"]} for k, v in PEOPLE.items()],
+                    "virtual_now": self.virtual_now, "phase": self.phase}
 
         @m.tool(structured_output=True)
-        def world_ask(person_id: str, question: str) -> dict[str, Any]:
+        def ask_person(persona_id: str, question: str) -> dict[str, Any]:
             self._factory_only()
+            if len(question) > 500:
+                raise ValueError("question longer than 500 characters")
             if len(self.questions) >= 60:
                 raise RuntimeError("question limit (60 per order) reached")
-            if person_id not in PEOPLE:
-                raise ValueError(f"no person {person_id}")
-            ans = PEOPLE[person_id]["answer"]
-            self.questions.append({"person_id": person_id, "question": question, "answer": ans})
+            if persona_id not in PEOPLE:
+                raise ValueError(f"no person {persona_id}")
+            ans = PEOPLE[persona_id]["answer"]
+            self.questions.append({"persona_id": persona_id, "question": question, "answer": ans})
             return {"answer": ans}
 
         @m.tool(structured_output=True)
-        def world_clock() -> dict[str, Any]:
-            return {"virtual_now": self.virtual_now, "phase": self.phase}
-
-        @m.tool(structured_output=True)
         def mark_build_complete(order_id: str, release: dict[str, Any]) -> dict[str, Any]:
+            """A second call for the same order returns the first result (repeat=true)."""
             self._factory_only()
-            self.build_complete.append({"order_id": order_id, "release": release})
+            for b in self.build_complete:
+                if b["order_id"] == order_id:
+                    return {**b["result"], "repeat": True}
+            result = {"order_id": order_id, "product_id": release.get("product_id") or order_id,
+                      "version": release["version"], "seq": len(self.build_complete) + 1, "repeat": False}
+            self.build_complete.append({"order_id": order_id, "release": release, "result": result})
             self.phase = "shift"
-            return {"ok": True}
+            return result
 
         @m.tool(structured_output=True)
-        def report_change_live(order_id: str, version: str, commit_sha: str) -> dict[str, Any]:
+        def report_change_live(order_id: str, version: str, commit_sha: str = "",
+                               endpoints: list[str] | None = None) -> dict[str, Any]:
             self._factory_only()
-            self.change_live.append({"order_id": order_id, "version": version, "commit_sha": commit_sha})
+            if not self.build_complete:
+                return {"error": "build_not_complete"}
+            self.change_live.append({"order_id": order_id, "version": version, "commit_sha": commit_sha,
+                                     "endpoints": endpoints or []})
             return {"ok": True}
 
         @m.tool(structured_output=True)

@@ -17,16 +17,16 @@ from pathlib import Path
 from typing import Any
 
 from .records import Records
-from .router import Router
+from .traffic import Traffic
 from .store import Store
 from .world import WorldClient
 
 
 class OrderPipeline:
-    def __init__(self, store: Store, records: Records, router: Router, workdir: Path):
+    def __init__(self, store: Store, records: Records, traffic: Traffic, workdir: Path):
         self.store = store
         self.records = records
-        self.router = router
+        self.traffic = traffic
         self.workdir = workdir
 
     def product_dir(self, product_id: str) -> Path:
@@ -39,7 +39,8 @@ class OrderPipeline:
         world = WorldClient(order["world"]["mcp_url"], order["world"]["factory_token"])
         try:
             self.store.set_order_state(oid, "discovering", stage="brief", note="reading the world brief")
-            brief = await world.call("world_brief")
+            # view: the brief, the people (id, name, role), virtual time and phase.
+            brief = await world.call("view")
             (self.product_dir(order["product_id"]) / f"brief-{oid}.json").write_text(
                 json.dumps(brief, indent=2, ensure_ascii=False))
             # Next: discovery questions -> mold; stage loop; examiner checks; gate; deploy; mark_build_complete.

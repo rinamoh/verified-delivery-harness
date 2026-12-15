@@ -14,9 +14,13 @@ from pathlib import Path
 
 @dataclass(frozen=True)
 class Settings:
-    # The registration secret Sim Hours shows once when the harness is registered.
-    # Used for the bearer token check and the HMAC signature check.
-    registration_secret: str = field(default_factory=lambda: os.environ.get("SIMHOURS_REGISTRATION_SECRET", ""))
+    # The endpoint secret ("whsec_...") Sim Hours shows when the endpoint is registered under
+    # My agents -> Endpoints. Used for the Standard Webhooks signature check (signature.py).
+    endpoint_secret: str = field(default_factory=lambda: os.environ.get("SIMHOURS_ENDPOINT_SECRET", ""))
+    # Relay transport (web brief): the harness connects out to Sim Hours, so no public address is needed.
+    # SIMHOURS_RELAY_URL is https://<Sim Hours host>/api/mcp/relay; the key (swrelay.v1....) is shown once.
+    relay_url: str = field(default_factory=lambda: os.environ.get("SIMHOURS_RELAY_URL", ""))
+    relay_key: str = field(default_factory=lambda: os.environ.get("SIMHOURS_RELAY_KEY", ""))
     # Port for the front door. The sandbox sets $PORT.
     port: int = field(default_factory=lambda: int(os.environ.get("PORT", "8080")))
     # Where the harness keeps its database and working files. The sandbox sets SIMHOURS_WORKDIR.

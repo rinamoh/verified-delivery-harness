@@ -15,26 +15,26 @@ sys.path.insert(0, str(ROOT))
 from harness.config import Settings  # noqa: E402
 from harness.frontdoor import FrontDoor  # noqa: E402
 from harness.records import Records  # noqa: E402
-from harness.router import Router, free_port  # noqa: E402
+from harness.traffic import Traffic, free_port  # noqa: E402
 from harness.store import Store  # noqa: E402
 from standin.simclient import FrontDoorClient  # noqa: E402
 
-SECRET = "test-registration-secret"
+SECRET = "whsec_" + __import__("base64").b64encode(b"test-endpoint-secret-32-bytes!!!").decode()
 
 
 @asynccontextmanager
 async def running_frontdoor(tmp: Path, pipeline=None, deadline_s: float = 60.0):
-    settings = Settings(registration_secret=SECRET, port=free_port(), workdir=tmp / "work",
+    settings = Settings(endpoint_secret=SECRET, port=free_port(), workdir=tmp / "work",
                         records_dir=tmp / "records", deliver_deadline_s=deadline_s)
     settings.workdir.mkdir(parents=True, exist_ok=True)
     store = Store(settings.db_path)
     records = Records(settings.records_dir)
-    router = Router(store, health_timeout_s=20)
+    traffic = Traffic(store, health_timeout_s=20)
 
     async def noop(order):
         store.set_order_state(order["order_id"], "live", stage="test", note="test pipeline")
 
-    door = FrontDoor(settings, store, records, router, pipeline or noop, harnesses=["test"], models=["none"])
+    door = FrontDoor(settings, store, records, traffic, pipeline or noop, harnesses=["test"], models=["none"])
     server = uvicorn.Server(uvicorn.Config(door.asgi_app(), host="127.0.0.1", port=settings.port, log_level="warning"))
     task = asyncio.create_task(server.serve())
     while not server.started:
@@ -44,7 +44,7 @@ async def running_frontdoor(tmp: Path, pipeline=None, deadline_s: float = 60.0):
         yield door, client
     finally:
         await client.close()
-        await router.stop_all()
+        await traffic.stop_all()
         server.should_exit = True
         await task
 

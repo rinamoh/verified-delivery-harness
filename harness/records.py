@@ -34,7 +34,7 @@ def _iso(ts: float) -> str:
 class Records:
     def __init__(self, root: Path):
         self.root = root
-        for d in ("deliveries", "ledger", "conversations"):
+        for d in ("deliveries", "webhooks", "ledger", "conversations"):
             (root / d).mkdir(parents=True, exist_ok=True)
 
     def _append(self, folder: str, name: str, obj: dict[str, Any]) -> None:
@@ -82,13 +82,28 @@ class Records:
             "note": note,
         })
 
-    def question(self, *, order_id: str, product_id: str, person_id: str, question: str, answer: str,
+    def webhook(self, run_id: str | None, *, webhook_id: str, product_id: str, event_type: str | None,
+                event_id: str | None, outcome: str, served_by_version: str | None, received_at: float,
+                answered_at: float) -> None:
+        """One line per webhook Sim Hours sent to a product (approval.decided, refund.settled)."""
+        self._append("webhooks", run_id or "no-run", {
+            "webhook_id": webhook_id,
+            "product_id": product_id,
+            "type": event_type,
+            "event_id": event_id,
+            "outcome": outcome,               # forwarded | duplicate | rejected | app_error
+            "served_by_version": served_by_version,
+            "received_at": _iso(received_at),
+            "answered_at": _iso(answered_at),
+        })
+
+    def question(self, *, order_id: str, product_id: str, persona_id: str, question: str, answer: str,
                  asked_at: float, number: int) -> None:
         self._append("conversations", order_id, {
             "order_id": order_id,
             "product_id": product_id,
             "number": number,
-            "person_id": person_id,
+            "persona_id": persona_id,
             "question": question,
             "answer": answer,
             "asked_at": _iso(asked_at),

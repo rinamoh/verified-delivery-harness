@@ -23,6 +23,14 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = """
+-- Every signed message we have acted on, by webhook-id, with the answer we gave,
+-- so a retry with the same id gets the same answer and nothing is done twice.
+CREATE TABLE IF NOT EXISTS seen_messages (
+  webhook_id  TEXT PRIMARY KEY,
+  status      INTEGER,
+  body        BLOB,
+  at          REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS orders (
   order_id      TEXT PRIMARY KEY,
   run_id        TEXT,
@@ -30,7 +38,7 @@ CREATE TABLE IF NOT EXISTS orders (
   product_id    TEXT NOT NULL,
   client_name   TEXT,
   request_text  TEXT,
-  world_json    TEXT,                     -- {mcp_url, factory_token, app_token, expires_at}
+  world_json    TEXT,                     -- {mcp_url, factory_token, app_token, webhook_secret, inbound_url, inbound_secret, expires_at}
   virtual_now   TEXT,
   model_gateway_json TEXT,
   state         TEXT NOT NULL,            -- queued | discovering | building | testing | deploying | live | failed
@@ -81,6 +89,18 @@ class Store:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+
+    # ---------- signed messages (never act twice on one webhook-id) ----------
+    def seen_answer(self, webhook_id: str) -> tuple[int, bytes] | None:
+        with self._lock:
+            r = self._db.execute("SELECT status, body FROM seen_messages WHERE webhook_id=? AND status IS NOT NULL",
+                                 (webhook_id,)).fetchone()
+        return (r["status"], r["body"]) if r else None
+
+    def save_answer(self, webhook_id: str, status: int, body: bytes) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO seen_messages (webhook_id, status, body, at) VALUES (?,?,?,?)",
+                             (webhook_id, status, body, time.time()))
 
     # ---------- orders ----------
     def add_order(self, o: dict[str, Any]) -> bool:

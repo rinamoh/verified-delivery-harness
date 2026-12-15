@@ -7,7 +7,7 @@ Four tools, with the time limits the contract sets:
   deliver       answers within the scenario's deadline (60 s unless it says otherwise)
                                        passes a live request to the product's live version
 
-Before any tool runs, SignatureMiddleware checks every POST (see signature.py).
+Before any tool runs, SignatureMiddleware checks every POST (Standard Webhooks, see signature.py)\nand answers a repeated webhook-id with the saved answer.
 The server answers with plain JSON, not a stream (json_response=True), because a
 Cloudflare quick tunnel does not carry Server-Sent Events, and it keeps no
 session between calls (stateless_http=True), so a restart loses nothing.
@@ -27,7 +27,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from . import signature
 from .config import Settings
 from .records import Records
-from .router import Router
+from .traffic import Traffic
 from .store import Store
 
 # The background work for an order: discovery, build, checks, deploy. Defined in orders.py.
@@ -35,16 +35,32 @@ Pipeline = Callable[[dict[str, Any]], Awaitable[None]]
 
 # Margin kept back from the delivery deadline so our answer reaches Sim Hours in time.
 DEADLINE_MARGIN_S = 5.0
+# The contract caps a deliver summary at 2,000 characters.
+SUMMARY_MAX_CHARS = 2000
+# Sim Hours sends product events to the release's webhook_url, which is <public base>/webhooks/<product_id>.
+WEBHOOK_PREFIX = "/webhooks/"
+# Sim Hours wants a 2xx within 10 s; we give the app 8 s and keep 2 s for the network.
+WEBHOOK_APP_TIMEOUT_S = 8.0
+# The id that makes an event unique, by type (events may come twice, with different webhook-ids).
+EVENT_ID_FIELD = {"approval.decided": "approval_id", "refund.settled": "refund_id"}
 # How long one app call may run in the background after we answered "deferred".
 APP_TIMEOUT_S = 600.0
 
 
 class SignatureMiddleware:
-    """Reads the raw body once, checks the signature, then hands the same body to the MCP app."""
+    """Reads the raw body once, checks the signature, then hands the same body to the MCP app.
 
-    def __init__(self, app: ASGIApp, settings: Settings):
+    Never acting twice on one webhook-id: the answer to each signed message is saved.
+    If Sim Hours retries with the same webhook-id, it gets the saved answer and no tool runs again.
+    (The tools are also idempotent on their own ids: order_id, request_id.)
+    """
+
+    def __init__(self, app: ASGIApp, settings: Settings, store: Store,
+                 on_webhook: Callable[[str, dict[str, str], bytes], Awaitable[tuple[int, dict[str, Any]]]] | None = None):
         self.app = app
         self.settings = settings
+        self.store = store
+        self.on_webhook = on_webhook
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -60,11 +76,19 @@ class SignatureMiddleware:
             body += msg.get("body", b"")
             more = msg.get("more_body", False)
         headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
+        if scope["path"].startswith(WEBHOOK_PREFIX) and self.on_webhook is not None:
+            # Events to a product (approval.decided, refund.settled) are signed with world.webhook_secret,
+            # not the endpoint secret, so they are checked by the front door's webhook handler.
+            product_id = scope["path"][len(WEBHOOK_PREFIX):].strip("/")
+            status, obj = await self.on_webhook(product_id, headers, body)
+            return await _json(send, status, obj)
         try:
-            signature.verify(self.settings.registration_secret, headers.get("authorization"),
-                             headers.get("x-simhours-signature"), body, self.settings.signature_max_age_s)
+            msg_id = signature.verify(self.settings.endpoint_secret, headers, body, self.settings.signature_max_age_s)
         except signature.SignatureError as e:
             return await _json(send, 401, {"error": "unauthorized", "reason": str(e)})
+        saved = self.store.seen_answer(msg_id)
+        if saved is not None:
+            return await _raw(send, saved[0], saved[1])
         replayed = False
 
         async def replay() -> dict[str, Any]:
@@ -74,7 +98,35 @@ class SignatureMiddleware:
                 return {"type": "http.request", "body": body, "more_body": False}
             return await receive()
 
-        await self.app(scope, replay, send)
+        status = 500
+        out = b""
+
+        async def capture(message: dict[str, Any]) -> None:
+            nonlocal status, out
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            elif message["type"] == "http.response.body":
+                out += message.get("body", b"")
+            await send(message)
+
+        await self.app(scope, replay, capture)
+        if 200 <= status < 300 and not _is_deferred(out):
+            self.store.save_answer(msg_id, status, out)
+
+
+def _is_deferred(out: bytes) -> bool:
+    """A "deferred" deliver answer is not final: a retry must reach the tool again to get the finished answer."""
+    try:
+        res = json.loads(out).get("result") or {}
+    except (ValueError, AttributeError):
+        return False
+    return (res.get("structuredContent") or {}).get("status") == "deferred"
+
+
+async def _raw(send: Send, status: int, data: bytes) -> None:
+    await send({"type": "http.response.start", "status": status,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(data)).encode())]})
+    await send({"type": "http.response.body", "body": data})
 
 
 async def _json(send: Send, status: int, obj: dict[str, Any]) -> None:
@@ -85,12 +137,12 @@ async def _json(send: Send, status: int, obj: dict[str, Any]) -> None:
 
 
 class FrontDoor:
-    def __init__(self, settings: Settings, store: Store, records: Records, router: Router, pipeline: Pipeline,
+    def __init__(self, settings: Settings, store: Store, records: Records, traffic: Traffic, pipeline: Pipeline,
                  harnesses: list[str] | None = None, models: list[str] | None = None):
         self.settings = settings
         self.store = store
         self.records = records
-        self.router = router
+        self.traffic = traffic
         self.pipeline = pipeline
         self.harnesses = harnesses or []
         self.models = models or []
@@ -106,19 +158,13 @@ class FrontDoor:
         @mcp.tool(description="Who this harness is: contract version, name, version, repo, coding harnesses and models.",
                   structured_output=True)
         async def describe() -> dict[str, Any]:
-            return {
-                "contract_version": "1",
-                "name": self.settings.name,
-                "version": self.settings.version,
-                "repo_url": self.settings.repo_url,
-                "harnesses": self.harnesses,
-                "models": self.models,
-            }
+            return self._describe()
 
         @mcp.tool(description="Accept an order (new_product or change). Answers at once; the work runs in the background.",
                   structured_output=True)
         async def submit_order(order_id: str, kind: str, client_name: str, request_text: str,
                                world: dict[str, Any], run_id: str | None = None, product_id: str | None = None,
+                               # model_gateway is not sent in Week 2 (we use our own keys); kept optional for later weeks.
                                virtual_now: str | None = None, model_gateway: dict[str, Any] | None = None
                                ) -> dict[str, Any]:
             return await self.submit_order({
@@ -127,7 +173,7 @@ class FrontDoor:
                 "virtual_now": virtual_now, "model_gateway": model_gateway,
             })
 
-        @mcp.tool(description="Where an order is: state, stage, note and its release record.", structured_output=True)
+        @mcp.tool(description="Where an order is: state, stage, note and the release version.", structured_output=True)
         async def order_status(order_id: str) -> dict[str, Any]:
             return self.order_status(order_id)
 
@@ -139,6 +185,16 @@ class FrontDoor:
                                        "virtual_now": virtual_now, "payload": payload or {}})
 
     # ------------------------------------------------------------------ logic
+    def _describe(self) -> dict[str, Any]:
+        return {
+            "contract_version": "1",
+            "name": self.settings.name,
+            "version": self.settings.version,
+            "repo_url": self.settings.repo_url,
+            "harnesses": self.harnesses,
+            "models": self.models,
+        }
+
     async def submit_order(self, o: dict[str, Any]) -> dict[str, Any]:
         if self.settings.kill_switch:
             return {"accepted": False, "product_id": o.get("product_id"), "message": "kill switch is on"}
@@ -171,7 +227,10 @@ class FrontDoor:
         o = self.store.get_order(order_id)
         if o is None:
             return {"state": "failed", "stage": None, "note": "unknown order_id", "release": None}
-        return {"state": o["state"], "stage": o["stage"], "note": o["note"], "release": o["release"]}
+        # The contract wants release as the version string (e.g. "1.0.0"), or null before the build is marked.
+        rel = o["release"]
+        version = rel.get("version") if isinstance(rel, dict) else rel
+        return {"state": o["state"], "stage": o["stage"], "note": o["note"], "release": version}
 
     async def deliver(self, d: dict[str, Any]) -> dict[str, Any]:
         """Exactly once: claim the request_id, serve it once, and return the stored answer to every repeat."""
@@ -221,7 +280,7 @@ class FrontDoor:
 
     async def _serve(self, d: dict[str, Any]) -> tuple[dict[str, Any], str]:
         received = time.time()
-        app_answer, version = await self.router.forward(d["product_id"], d, timeout_s=APP_TIMEOUT_S)
+        app_answer, version = await self.traffic.forward(d["product_id"], d, timeout_s=APP_TIMEOUT_S)
         status = app_answer.get("status")
         if status not in ("handled", "deferred", "rejected"):
             status = "rejected"
@@ -232,7 +291,8 @@ class FrontDoor:
 
     @staticmethod
     def _answer(d: dict[str, Any], status: str, version: str | None, summary: str | None) -> dict[str, Any]:
-        return {"request_id": d["request_id"], "status": status, "served_by_version": version, "summary": summary or ""}
+        return {"request_id": d["request_id"], "status": status, "served_by_version": version,
+                "summary": (summary or "")[:SUMMARY_MAX_CHARS]}
 
     def _record(self, run_id: str | None, d: dict[str, Any], result: dict[str, Any], version: str | None,
                 received: float, repeat: bool) -> None:
@@ -248,6 +308,89 @@ class FrontDoor:
                 "SELECT run_id FROM orders WHERE product_id=? ORDER BY created_at LIMIT 1", (product_id,)).fetchone()
         return r["run_id"] if r else None
 
+    # ------------------------------------------------------------------ webhooks to a product
+    async def handle_webhook(self, product_id: str, headers: dict[str, str], body: bytes) -> tuple[int, dict[str, Any]]:
+        """One event from Sim Hours to a product (web brief: approval.decided, refund.settled).
+
+        1. Check the signature with the order's world.webhook_secret (Standard Webhooks, 5-minute window).
+        2. Act once: a webhook-id we already forwarded, or an event id (approval_id, refund_id) we already
+           forwarded under another webhook-id, gets 200 "duplicate" and does not reach the app again.
+        3. Forward {type, timestamp, data} to the live version's POST /webhook and answer 2xx within 10 s.
+           If the app fails, answer 503 so Sim Hours retries (+5 s, +30 s, +2 min).
+        Used by the HTTPS route /webhooks/<product_id> and by the relay (kind "webhook").
+        """
+        world = self._world_for(product_id)
+        secret = (world or {}).get("webhook_secret", "")
+        try:
+            wid = signature.verify(secret, headers, body, self.settings.signature_max_age_s)
+        except signature.SignatureError as e:
+            self._log_event(product_id, headers.get("webhook-id", ""), None, None, "rejected", None, time.time())
+            return 401, {"error": "unauthorized", "reason": str(e)}
+        try:
+            event = json.loads(body)
+        except ValueError:
+            self._log_event(product_id, wid, None, None, "rejected", None, time.time())
+            return 400, {"error": "body is not JSON"}
+        return await self.handle_event(product_id, wid, event)
+
+    async def handle_event(self, product_id: str, wid: str, event: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        """Steps 2 and 3 of handle_webhook, for an event already checked (HTTPS) or unsigned (relay)."""
+        received = time.time()
+        etype = event.get("type")
+        field_name = EVENT_ID_FIELD.get(etype or "")
+        eid = str((event.get("data") or {}).get(field_name)) if field_name else None
+        keys = [f"wh:{wid}"] + ([f"event:{etype}:{eid}"] if eid else [])
+        if any(self.store.seen_answer(k) for k in keys):
+            self._log_event(product_id, wid, etype, eid, "duplicate", None, received)
+            return 200, {"ok": True, "duplicate": True}
+        try:
+            answer, version = await self.traffic.forward(product_id, event, timeout_s=WEBHOOK_APP_TIMEOUT_S,
+                                                        path="/webhook")
+        except Exception as e:
+            self._log_event(product_id, wid, etype, eid, "app_error", None, received)
+            return 503, {"error": "app could not take the event", "reason": f"{type(e).__name__}"}
+        for k in keys:
+            self.store.save_answer(k, 200, json.dumps(answer).encode())
+        self._log_event(product_id, wid, etype, eid, "forwarded", version, received)
+        return 200, {"ok": True}
+
+    def _log_event(self, product_id: str, wid: str, etype: str | None, eid: str | None, outcome: str,
+                   version: str | None, received: float) -> None:
+        self.records.webhook(self._run_id_for(product_id), webhook_id=wid, product_id=product_id, event_type=etype,
+                             event_id=eid, outcome=outcome, served_by_version=version, received_at=received,
+                             answered_at=time.time())
+
+    # ------------------------------------------------------------------ used by the relay
+    async def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        """Run one of the four contract tools without HTTP (the relay hands us calls as items)."""
+        if name == "describe":
+            return self._describe()
+        if name == "submit_order":
+            o = {k: args.get(k) for k in ("order_id", "run_id", "kind", "product_id", "client_name",
+                                          "request_text", "world", "virtual_now", "model_gateway")}
+            return await self.submit_order(o)
+        if name == "order_status":
+            return self.order_status(args["order_id"])
+        if name == "deliver":
+            return await self.deliver({"product_id": args["product_id"], "request_id": args["request_id"],
+                                       "kind": args.get("kind"), "virtual_now": args.get("virtual_now"),
+                                       "payload": args.get("payload") or {}})
+        raise ValueError(f"unknown tool {name}")
+
+    def only_live_product(self) -> str | None:
+        """If exactly one product has a live version, its id (for relay webhooks that do not name one)."""
+        with self.store._lock:
+            rows = self.store._db.execute("SELECT DISTINCT product_id FROM versions WHERE state='live'").fetchall()
+        return rows[0]["product_id"] if len(rows) == 1 else None
+
+    def _world_for(self, product_id: str) -> dict[str, Any] | None:
+        """The world of the product's most recent order (a change order brings fresh secrets)."""
+        with self.store._lock:
+            r = self.store._db.execute(
+                "SELECT world_json FROM orders WHERE product_id=? ORDER BY created_at DESC LIMIT 1",
+                (product_id,)).fetchone()
+        return json.loads(r["world_json"]) if r and r["world_json"] else None
+
     # ------------------------------------------------------------------ ASGI app
     def asgi_app(self) -> ASGIApp:
         inner = self.mcp.streamable_http_app(
@@ -256,7 +399,7 @@ class FrontDoor:
             # Host checks are for servers on a browser's localhost; ours sits behind a tunnel and checks signatures instead.
             transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
         )
-        return SignatureMiddleware(inner, self.settings)
+        return SignatureMiddleware(inner, self.settings, self.store, on_webhook=self.handle_webhook)
 
 
 def _product_id_for(client_name: str, order_id: str) -> str:

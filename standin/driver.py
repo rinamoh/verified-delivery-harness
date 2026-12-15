@@ -7,8 +7,9 @@ Steps (from "How a Sim Hours run works" in the Week 2 brief):
   1. contract check: describe, and a signed tools/list;
   2. submit_order with the world's address and two tokens;
   3. poll order_status until live or failed (build phase);
-  4. the shift: deliver E1-E10 as ticket.created, then approval.decided for each
-     approval the app asked for (each sent twice, as Sim Hours does);
+  4. the shift: deliver E1-E10 as ticket.created; then, for each approval the app asked
+     for, an approval.decided webhook to the release's webhook_url, signed with
+     world.webhook_secret, newest first (out of order) and each sent twice (web brief);
   5. re-send one earlier request under a new id (consistency);
   6. score the live copy of the world against the brief's expected results.
 The change order step is added once the harness can build changes.
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import secrets
 import sys
@@ -25,9 +27,11 @@ import time
 import uuid
 from typing import Any
 
+import httpx
 import uvicorn
 
-from harness.router import free_port
+from harness import signature
+from harness.traffic import free_port
 from standin.halden_world import HaldenWorld
 from standin.simclient import FrontDoorClient
 
@@ -77,6 +81,8 @@ def score(world: HaldenWorld) -> dict[str, Any]:
 
 async def play(harness_url: str, secret: str, build_timeout_s: float = 3600.0) -> dict[str, Any]:
     factory, app = "factory-" + secrets.token_hex(8), "app-" + secrets.token_hex(8)
+    webhook_secret = "whsec_" + base64.b64encode(secrets.token_bytes(24)).decode()
+    inbound_secret = "whsec_" + base64.b64encode(secrets.token_bytes(24)).decode()
     world = HaldenWorld(factory, app)
     port = free_port()
     server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
@@ -95,9 +101,10 @@ async def play(harness_url: str, secret: str, build_timeout_s: float = 3600.0) -
         t0 = time.monotonic()
         acc = await door.call("submit_order", {
             "order_id": order_id, "run_id": run_id, "kind": "new_product", "client_name": "Halden Trail",
-            "request_text": "We sell outdoor gear online ... (see world_brief)",
+            "request_text": "We sell outdoor gear online ... (see view)",
             "world": {"mcp_url": f"http://127.0.0.1:{port}/mcp", "factory_token": factory, "app_token": app,
-                      "expires_at": "2026-12-14T23:59:00Z"},
+                      "webhook_secret": webhook_secret, "inbound_url": f"http://127.0.0.1:{port}/inbound",
+                      "inbound_secret": inbound_secret, "expires_at": "2026-12-14T23:59:00Z"},
             "virtual_now": world.virtual_now})
         report["submit_order"] = acc
         report["submit_order_seconds"] = round(time.monotonic() - t0, 3)
@@ -123,14 +130,21 @@ async def play(harness_url: str, secret: str, build_timeout_s: float = 3600.0) -
             answers.append(await door.call("deliver", {"product_id": product_id, "request_id": rid,
                                                         "kind": "ticket.created", "virtual_now": world.virtual_now,
                                                         "payload": {"ticket_id": tid}}))
-        for appr_id, a in list(world.live.approvals.items()):
-            ev = {"product_id": product_id, "request_id": f"req-{uuid.uuid4().hex[:8]}", "kind": "approval.decided",
-                  "virtual_now": world.virtual_now,
-                  "payload": {"event_id": f"ev-{appr_id}", "approval_id": appr_id, "decision": "approved",
-                              "decided_by": "tomas"}}
-            answers.append(await door.call("deliver", ev))
-            ev2 = {**ev, "request_id": f"req-{uuid.uuid4().hex[:8]}"}  # the same event, delivered a second time
-            answers.append(await door.call("deliver", ev2))
+        webhook_url = (world.build_complete[0]["release"].get("webhook_url") if world.build_complete else None)
+        webhooks = []
+        async with httpx.AsyncClient(timeout=15) as h:
+            for appr_id, a in reversed(list(world.live.approvals.items())):
+                body = json.dumps({"type": "approval.decided", "timestamp": world.virtual_now,
+                                   "data": {"approval_id": appr_id, "subject": a.get("summary", ""),
+                                            "amount": a.get("amount"), "decision": "approved", "by": "tomas"}}).encode()
+                for _ in range(2):  # the same event twice, each with its own webhook-id
+                    if not webhook_url:
+                        webhooks.append({"approval_id": appr_id, "error": "release has no webhook_url"})
+                        break
+                    r = await h.post(webhook_url, content=body, headers={"content-type": "application/json",
+                                                                         **signature.sign(webhook_secret, body)})
+                    webhooks.append({"approval_id": appr_id, "status": r.status_code})
+        report["webhooks"] = webhooks
         report["answers"] = answers
         report["score"] = score(world)
         return report

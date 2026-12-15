@@ -3,10 +3,10 @@
 The world is itself an MCP server at world.mcp_url. We speak to it with plain
 JSON-RPC over HTTP, the same way Sim Hours speaks to our front door:
   1. initialize (once per client),
-  2. tools/call for each tool, e.g. world_brief, world_ask, payments_refund.
+  2. tools/call for each tool, e.g. view, ask_person, payments_refund.
 
 Which token goes with which call (from the brief):
-  factory token: world_brief, world_ask, practice services, mark_build_complete, report_change_live
+  factory token: view, ask_person, practice services, mark_build_complete, report_change_live
   app token:     the live services the deployed app uses
 How the token is carried is not stated in the brief. We send it as a bearer
 header, and also as a `token` argument when the world's tool schema has one.
