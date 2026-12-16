@@ -61,6 +61,7 @@ TOPIC_QUESTIONS: dict[str, list[str]] = {
         "How are items bought as part of a kit, set or bundle handled when only one piece comes back?",
         "How are incomplete returns handled, when a part or accessory is missing from the item sent back?",
         "How are gifts handled: who gets the refund or credit when the person returning it did not buy it?",
+        "What is the return rule for gift recipients?",
         "How are worn, used or washed items handled when the customer wants to return them?",
     ],
     "it": [

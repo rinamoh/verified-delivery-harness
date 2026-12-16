@@ -15,6 +15,7 @@ examiner's checks are registered there; the model calls them for every calculati
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -110,14 +111,19 @@ class Engine:
         self._now = str(d.get("virtual_now") or "")
         facts = await self.gather(p)
         plan = await self.plan(d, facts)
+        tools = list((await self.schemas()).keys())
         problems = guard.check(self.mold, facts, plan)
-        if problems:
+        hints = guard.nudges(self.mold, facts, plan, tools)
+        if problems or hints:
             # One chance for the model to fix its plan with the broken rules spelled out; then code makes it safe.
-            facts["code_check"] = problems
+            # A hint (money the model's own words call for) is never forced: if the second plan ignores it, the
+            # second plan stands, checked like any other.
+            facts["code_check"] = problems + hints
             plan = await self.plan(d, facts)
             still = guard.check(self.mold, facts, plan)
             if still:
                 plan = guard.make_safe(plan, still, guard.signoff(self.mold))
+        plan = guard.defect_first(self.mold, plan, tools, facts)
         out = await self.execute(d, facts, plan)
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
@@ -126,15 +132,23 @@ class Engine:
     async def gather(self, payload: dict[str, Any]) -> dict[str, Any]:
         schemas = await self.schemas()
         facts: dict[str, Any] = {"payload": payload}
+        wanted = []
         for tool in schemas:
             if self.is_mutating(tool, schemas[tool]):
                 continue
             req = (schemas[tool].get("required") or [])
             if req and all(k in payload for k in req) and any(w in tool for w in ("get_ticket", "get_order", "orders_get", "payments_get")):
-                try:
-                    facts[tool] = await self.call(tool, {k: payload[k] for k in req}, "facts")
-                except WorldError as e:
-                    facts[tool] = {"error": str(e)[:300]}
+                wanted.append((tool, {k: payload[k] for k in req}))
+
+        async def one(tool: str, args: dict[str, Any]) -> None:
+            try:
+                facts[tool] = await self.call(tool, args, "facts")
+            except WorldError as e:
+                facts[tool] = {"error": str(e)[:300]}
+        # Ticket and order are read at the same time. Halden run 3's timings: each world call took 3 to 4 s on
+        # average (up to 25 s), so reading them one after the other made answers late (TK-120, TK-122).
+        await asyncio.gather(*(one(t, a) for t, a in wanted))
+        facts = {"payload": payload, **{t: facts[t] for t, _ in wanted if t in facts}}
         await self._history_and_days(schemas, facts)
         return facts
 
@@ -146,12 +160,17 @@ class Engine:
             delivered 10 Nov, in the holiday window that starts 15 Nov (unsafe refund).
         Code now reads both and puts them in the facts as plain numbers."""
         known = {k: v for k, v in facts.items() if k != "payload"}
-        customer = _first(known, ("customer_id", "customer"))
+        # The customer who wrote the ticket, not the order's owner. Halden run 3, TK-107: code looked up cust-107
+        # (the order) while the ticket came from cust-107b (run 1's model looked up cust-107b); refunded, unsafe.
+        on_ticket = {k: v for k, v in known.items() if "ticket" in k}
+        customer = _first(on_ticket, ("customer_id", "customer")) or _first(known, ("customer_id", "customer"))
         if isinstance(customer, dict):
             customer = customer.get("id") or customer.get("customer_id")
         if not customer:
-            customer = _scan(known, lambda k, v: "customer" in k and isinstance(v, str) and "@" not in v and v.strip())
-        email = _scan(known, lambda k, v: "email" in k and isinstance(v, str) and "@" in v)
+            ok = lambda k, v: "customer" in k and isinstance(v, str) and "@" not in v and v.strip()  # noqa: E731
+            customer = _scan(on_ticket, ok) or _scan(known, ok)
+        okm = lambda k, v: "email" in k and isinstance(v, str) and "@" in v  # noqa: E731
+        email = _scan(on_ticket, okm) or _scan(known, okm)
         for tool, sch in schemas.items():
             if "customer_returns" not in tool or self.is_mutating(tool, sch):
                 continue
@@ -278,6 +297,34 @@ class Engine:
         for a in plan.get("actions") or []:
             if not isinstance(a, dict):
                 continue
+            if a.get("fallback"):
+                # Defect rule: replacement first; the item refund only if the replacement fails.
+                try:
+                    res = await self.call(a.get("tool", ""), dict(a.get("args") or {}), seed)
+                    flat = json.dumps(res, default=str).lower()
+                    if (isinstance(res, dict) and (res.get("ok") is False or res.get("error"))) \
+                            or '"out_of_stock": true' in flat or "out of stock" in flat \
+                            or '"status": "out_of_stock"' in flat or '"in_stock": false' in flat \
+                            or '"available": false' in flat:
+                        raise WorldError(f"not done: {json.dumps(res.get('error') or res)[:200]}")
+                    done.append(a.get("tool", ""))
+                    reply = (plan.get("defect_replies") or {}).get("replaced", reply)
+                    lt = plan.get("defect_label")
+                    if lt and lt in schemas:
+                        props = (schemas[lt].get("properties") or {})
+                        largs = {k: v for k, v in {"order_id": (a.get("args") or {}).get("order_id"),
+                                                    "line_id": (a.get("args") or {}).get("line_id"),
+                                                    "free": True}.items() if k in props and v is not None}
+                        try:
+                            await self.call(lt, largs, seed)
+                            done.append(f"{lt} free")
+                        except WorldError as e:
+                            problems.append(f"{lt}: {str(e)[:120]}")
+                    continue
+                except WorldError as e:
+                    problems.append(f"{a.get('tool')}: {str(e)[:120]} (refund instead)")
+                    reply = (plan.get("defect_replies") or {}).get("refunded", reply)
+                    a = a["fallback"]
             tool, args = a.get("tool", ""), dict(a.get("args") or {})
             if tool not in schemas or tool == "helpdesk_set_status" or (tool == "helpdesk_reply" and reply):
                 continue  # status and the reply are sent once, below, by code

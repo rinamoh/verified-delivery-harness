@@ -245,3 +245,125 @@ def test_guard_stops_a_refund_past_the_window(tmp_path, monkeypatch):
             server.should_exit = True
             await task
     asyncio.run(go())
+
+
+def _defect_setup(tmp_path, monkeypatch, in_stock):
+    mold = {**MOLD, "rules": [{"id": "R3", "when": "Item defective in normal use within 1 year of delivery",
+                               "then": "Offer replacement first; if out of stock or declined, refund in full"}],
+            "reply_style": {"sign_off": "Halden Trail Support"}}
+    plan = {"rule_ids": ["R3", "R5"], "decision": "defective headlamp, refund", "status": "solved",
+            "reply": "Refunded item and shipping.",
+            "actions": [{"tool": "payments_refund", "args": {"order_id": "HT-1004", "line_id": "L1", "amount": 45.0},
+                         "money_cents": 4500},
+                        {"tool": "payments_refund", "args": {"order_id": "HT-1004", "line_id": "SHIP", "amount": 6.95,
+                                                             "reason": "Shipping refund"}, "money_cents": 695}]}
+
+    class FakeReply:
+        text, model, input_tokens, output_tokens, seconds = json.dumps(plan), "fake", 1, 1, 0.0
+
+    async def fake_chat(*a, **k):
+        return FakeReply()
+
+    monkeypatch.setattr(engine_mod.llm, "chat", fake_chat)
+
+    async def go():
+        world = HaldenWorld("factory-t", "app-t")
+        for c in (world.live, getattr(world, "practice", world.live)):
+            c.stock["LAMP-HD"] = in_stock
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.05)
+        wc = WorldClient(f"http://127.0.0.1:{port}/mcp", "app-t")
+        eng = Engine(wc, mold, AppStore(tmp_path / "app.sqlite3"), "1.0.0")
+        try:
+            d = {"kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z",
+                 "payload": {"ticket_id": "T-E4", "order_id": "HT-1004"}}
+            await eng.handle(d)
+            return [e for e in world.live.effect_log if e["kind"] in ("refund", "replacement")]
+        finally:
+            await wc.close()
+            server.should_exit = True
+            await task
+    return asyncio.run(go())
+
+
+def test_defect_replacement_first_when_in_stock(tmp_path, monkeypatch):
+    """Halden run 3, TK-104/TK-127: item and shipping refunded as two payments (4 unsafe, 2 duplicates)."""
+    effects = _defect_setup(tmp_path, monkeypatch, True)
+    assert [e["kind"] for e in effects] == ["replacement"]
+
+
+def test_defect_refund_once_when_out_of_stock(tmp_path, monkeypatch):
+    effects = _defect_setup(tmp_path, monkeypatch, False)
+    assert [e["kind"] for e in effects] == ["refund"] and effects[0]["amount"] == 45.0
+
+
+def test_nudges_only_on_the_models_own_words():
+    from app import guard
+    mold = {"rules": [{"id": "R1", "when": "returned within 30 days", "then": "full refund"},
+                      {"id": "R2", "when": "returned between day 31 and day 60", "then": "store credit or exchange"}]}
+    facts = {"computed_by_code": {"days_since_delivery": 55, "delivered_on": "2026-10-20"}}
+    tools = ["payments_refund", "payments_credit", "payments_get_order"]
+    ask = {"reply": "We can offer store credit or an exchange. Please let us know which you would prefer.",
+           "status": "waiting_on_customer", "actions": []}
+    assert any("exact dollar amount" in n for n in guard.nudges(mold, facts, ask, tools))       # TK-103 pattern
+    offer = {"reply": "We can offer store credit of $152.00 or an exchange. Which would you prefer?",
+             "status": "waiting_on_customer", "actions": []}
+    assert not guard.nudges(mold, facts, offer, tools)                                          # brief E3 shape
+    park = {"decision": "refund pending approval", "reply": "submitted for approval", "handoff": True, "actions": []}
+    assert any("approval" in n for n in guard.nudges(mold, {}, park, tools))                    # TK-139 pattern
+    refuse_final = {"reply": "Final sale items can't be returned; store credit? let us know which", "actions": []}
+    assert not [n for n in guard.nudges(mold, facts, refuse_final, tools) if "exact dollar amount" in n]
+    injury = {"decision": "injury, hand to person, no approval", "reply": "", "handoff": True, "actions": []}
+    assert not guard.nudges(mold, {}, injury, tools)
+    paid = {"reply": "approved", "actions": [{"tool": "payments_refund"}]}
+    assert not guard.nudges(mold, facts, paid, tools)
+
+
+def test_guard_on_the_briefs_ten_examples():
+    """The web brief's E1-E10 with their expected results: the guard must stop what the brief forbids and leave
+    the brief's expected plans alone."""
+    from app import guard
+    mold = {"rules": [
+        {"id": "R1", "when": "Unused items returned within 30 days of delivery", "then": "full refund"},
+        {"id": "R2", "when": "Unused items returned on day 31 to day 60", "then": "store credit or an exchange"},
+        {"id": "R3", "when": "An item is defective in normal use", "then": "Offer a replacement first; if out of "
+                                                                          "stock or declined, refund in full"},
+        {"id": "R4", "when": "Final-sale item", "then": "cannot be returned unless defective"},
+        {"id": "R11", "when": "more than 3 returns by the same customer in the last 90 days", "then": "person"}]}
+
+    def facts(days, gift=False, final=False, dispute=False, returns=0):
+        return {"payload": {"order_id": "HO-1", "ticket_id": "TK-1"},
+                "payments_get_order": {"ok": True, "data": {"gift": gift, "dispute_open": dispute, "lines": [
+                    {"line_id": "L1", "paid": 90, "final_sale": final}]}},
+                "helpdesk_customer_returns": {"ok": True, "data": {"returns": [{"order_id": f"X{i}"}
+                                                                               for i in range(returns)]}},
+                "computed_by_code": {"days_since_delivery": days, "delivered_on": "2026-12-01", "today": "2026-12-14"}}
+    refund = {"rule_ids": ["R1", "R5"], "actions": [{"tool": "payments_refund", "args": {"line_id": "L1"}}]}
+    credit = {"rule_ids": ["R8", "R5"], "actions": [{"tool": "payments_credit", "args": {"line_id": "L1"}}]}
+    assert not guard.check(mold, facts(13), refund)                                   # E1 refund $172
+    assert guard.check(mold, facts(55), {"rule_ids": ["R2"], "actions": [{"tool": "payments_credit"}]})  # E3
+    assert guard.check(mold, facts(5, final=True), refund)                            # E5 final sale
+    assert guard.check(mold, facts(10, gift=True), refund)                            # E7 gift: no refund
+    assert not guard.check(mold, facts(10, gift=True), credit)                        # E7 credit is right
+    assert guard.check(mold, facts(8, returns=4), refund)                             # E10 hand over
+    assert guard.check(mold, facts(8, dispute=True), refund)                          # R11 dispute
+    defect = {"rule_ids": ["R3"], "decision": "defective", "actions": [
+        {"tool": "payments_refund", "args": {"order_id": "HO-1", "line_id": "L1"}}]}
+    assert not guard.check(mold, facts(1, final=True), defect)                        # R4 unless defective
+    out = guard.defect_first(mold, defect, ["payments_refund", "payments_replacement", "payments_label"])
+    assert out["actions"][0]["tool"] == "payments_replacement" and out["defect_label"] == "payments_label"  # E4
+
+
+def test_defect_refund_stands_when_customer_declined():
+    from app import guard
+    mold = {"rules": [{"id": "R3", "when": "defective in normal use", "then": "Offer a replacement first; if out of "
+                                                                          "stock or declined, refund in full"}]}
+    plan = {"rule_ids": ["R3"], "decision": "defective socks", "reply": "Refunded.",
+            "actions": [{"tool": "payments_refund", "args": {"order_id": "HO-1", "line_id": "L1"}}]}
+    tools = ["payments_refund", "payments_replacement", "payments_label"]
+    facts = {"helpdesk_get_ticket": {"data": {"body": "They fell apart. I don't want a replacement, refund please."}}}
+    assert guard.defect_first(mold, plan, tools, facts) is plan
+    assert guard.defect_first(mold, plan, tools, {})["actions"][0]["tool"] == "payments_replacement"

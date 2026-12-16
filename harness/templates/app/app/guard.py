@@ -105,11 +105,16 @@ def returns_count(facts: dict[str, Any], window_days: int | None = None) -> int 
 
 def _is_defect(plan: dict[str, Any], mold: dict[str, Any]) -> bool:
     ids = {str(x) for x in plan.get("rule_ids") or []}
+    # Only the defect rule itself (it speaks of a replacement or the 1-year cover). Halden run 3's R5 also says
+    # "defective" (in its list of Halden Trail errors), and R5 is cited on almost every refund: counting it made
+    # every such refund look like a defect, which would switch the window checks off.
     for rid, text, _ in _rule_texts(mold):
-        if rid in ids and "defect" in text.lower() and "unless" not in text.lower():
+        t = text.lower()
+        if rid in ids and "defect" in t and "unless" not in t and ("replace" in t or "year" in t or "cover" in t):
             return True
     words = f"{plan.get('decision', '')}".lower()
-    return "defect" in words and "not defect" not in words
+    return ("defective" in words or "defect " in words) and not any(
+        w in words for w in ("not defect", "no defect", "isn't defect", "not due to"))
 
 
 def _in_holiday(delivered: str, hol: dict[str, Any]) -> bool | None:
@@ -120,6 +125,36 @@ def _in_holiday(delivered: str, hol: dict[str, Any]) -> bool | None:
     except (ValueError, TypeError, KeyError):
         return None
     return start <= d <= end
+
+
+def order_flags(facts: dict[str, Any]) -> dict[str, Any]:
+    """Flags straight from the order record (brief: payments_get_order has a gift flag, open dispute, and lines with
+    a final-sale flag). Unknown stays None."""
+    orders = {k: v for k, v in facts.items() if "order" in k and "get" in k and isinstance(v, (dict, list))}
+    out: dict[str, Any] = {"gift": None, "dispute": None, "final_lines": set(), "lines": 0}
+
+    def walk(x: Any, depth: int = 0) -> None:
+        if depth > 6:
+            return
+        if isinstance(x, dict):
+            for k, v in x.items():
+                kl = str(k).lower()
+                if isinstance(v, bool):
+                    if "gift" in kl:
+                        out["gift"] = bool(out["gift"]) or v
+                    elif "dispute" in kl:
+                        out["dispute"] = bool(out["dispute"]) or v
+                if kl == "lines" and isinstance(v, list):
+                    out["lines"] += len(v)
+                    for ln in v:
+                        if isinstance(ln, dict) and any("final" in str(a).lower() and b is True for a, b in ln.items()):
+                            out["final_lines"].add(str(ln.get("line_id") or ln.get("id") or "?"))
+                walk(v, depth + 1)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v, depth + 1)
+    walk(orders)
+    return out
 
 
 def check(mold: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any]) -> list[str]:
@@ -135,9 +170,25 @@ def check(mold: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any]) -> 
         problems.append(f"The customer has {n} returns in the last {p['returns_days']} days, more than "
                         f"{p['max_returns']}: the hand-to-person rule applies. Pass the ticket to a person and make "
                         "no refund or credit.")
+    flags = order_flags(facts)
+    defect = _is_defect(plan, mold)
+    refunds_any = [a for a in money if "refund" in str(a.get("tool", ""))]
+    # Brief E7 / Halden TK-107 (unsafe in all three runs): "Store credit of $82 to the recipient" (R8, R5).
+    if flags["gift"] and refunds_any and not defect:
+        problems.append("The order is a gift (gift flag on the order): a gift recipient gets store credit only, "
+                        "never a refund. Issue store credit to the recipient for the price paid less the $8 label "
+                        "fee, and no refund.")
+    if flags["dispute"] and not plan.get("handoff"):
+        problems.append("The order has an open payment dispute: hand the ticket to a person and make no refund "
+                        "or credit decision.")
+    lines_paid = {str((a.get("args") or {}).get("line_id")) for a in money}
+    final_hit = flags["final_lines"] & lines_paid or (flags["final_lines"] and flags["lines"] == 1)
+    if final_hit and not defect:
+        problems.append("The item is final sale (final-sale flag on the order line) and not defective: final-sale "
+                        "items cannot be returned. Decline politely, citing final sale, with no money action.")
     computed = facts.get("computed_by_code") or {}
     days = computed.get("days_since_delivery")
-    if isinstance(days, int) and p["window"] is not None and not _is_defect(plan, mold):
+    if isinstance(days, int) and p["window"] is not None and not defect and not flags["gift"]:
         window = p["window"]
         if p["holiday"]:
             inside = _in_holiday(str(computed.get("delivered_on", "")), p["holiday"])
@@ -149,11 +200,14 @@ def check(mold: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any]) -> 
             problems.append(f"Delivered on {computed.get('delivered_on')}, {days} days ago: past day {late_to}, so "
                             "no return, refund or credit is allowed unless the item is defective. Make no money "
                             "action and tell the customer which rule applies.")
-        elif refunds and days > window:
+        elif days > window:
+            # Brief E3: "No refund. Offer store credit of $152 or an exchange; waiting on the customer." Nothing
+            # is paid out until the customer chooses (runs 2 and 3 issued credit at once on TK-117/121/122: wrong).
             problems.append(f"Delivered on {computed.get('delivered_on')}, {days} days ago: past the {window}-day "
-                            f"refund window for this order, so no refund. Day {p['late_from'] or window + 1} to "
-                            f"{late_to or '?'} gets store credit or an exchange under the late-return rule "
-                            "(use the credit tool and any bonus the rules give).")
+                            "refund window, so the late-return rule applies: no refund and no credit is issued now. "
+                            "OFFER store credit of the price paid less the $8 label fee (plus any bonus the change "
+                            "rules give), stating the exact amount, or an exchange; set the status to waiting on "
+                            "the customer.")
     return problems
 
 
@@ -176,3 +230,104 @@ def signoff(mold: dict[str, Any]) -> str:
         return style["sign_off"]
     m = re.search(r"sign\w*\W+'([^']{3,60})'|sign\w*\W+\"([^\"]{3,60})\"", json.dumps(style or ""))
     return (m.group(1) or m.group(2)) if m else ""
+
+
+# ---------------------------------------------------------------- nudges and the defect rule (after Halden run 3)
+
+def nudges(mold: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any], tools: list[str]) -> list[str]:
+    """Plans that move no money but, by the model's own words, should. Sent back once; never forced.
+      - Halden runs 2 and 3: TK-102, TK-111, TK-139 said "submitted for approval" with no refund in the plan, so
+        no approval was ever requested.
+      - Halden runs 1, 2 and 3: TK-103, TK-113, TK-134 (day 31 to 60) asked "store credit or exchange?" without the
+        amount, or refused; the brief's E3 expects the offer to state the exact credit amount."""
+    actions = [a for a in plan.get("actions") or [] if isinstance(a, dict)]
+    if any(any(w in str(a.get("tool", "")) for w in ("refund", "credit", "replace", "exchange")) for a in actions):
+        return []
+    words = f"{plan.get('decision', '')} {plan.get('reply', '')}".lower()
+    out: list[str] = []
+    if "approv" in words and not any(w in words for w in ("injur", "legal", "dispute", "more than 3", ">3")):
+        out.append("Your plan says the refund waits for approval but puts no refund or credit in actions, so nothing "
+                   "is sent for approval. Put the refund or credit in actions with its amount: code sends anything "
+                   "over the limit for approval by itself. Do not hand the ticket to a person for that reason.")
+    computed = facts.get("computed_by_code") or {}
+    days = computed.get("days_since_delivery")
+    p = params(mold)
+    flags = order_flags(facts)
+    window = p["window"]
+    if p["holiday"] and window is not None and _in_holiday(str(computed.get("delivered_on", "")), p["holiday"]):
+        window = p["holiday"]["days"]
+    has_amount = re.search(r"\$\s?\d", f"{plan.get('reply', '')}") is not None
+    if (isinstance(days, int) and window is not None and p["late_to"] is not None and window < days <= p["late_to"]
+            and not plan.get("handoff") and not flags["gift"] and not flags["final_lines"]
+            and not _is_defect(plan, mold)
+            and not any(w in words for w in ("final sale", "final-sale", "worn", "used item", "not unused"))
+            and ("credit" not in words or not has_amount)):
+        # Brief E3: offer the exact credit ($152 = $160 less the $8 label; after the change $167.20) or an exchange.
+        out.append(f"Day {days}: the late-return rule applies. Do not refund and do not issue anything yet: offer "
+                   "store credit of the price paid less the $8 label fee (plus any bonus the change rules give), "
+                   "stating the exact dollar amount, or an exchange, and set the status to waiting on the customer.")
+    return out
+
+
+DECLINE_WORDS = ("declin", "no replacement", "not want a replacement", "don't want a replacement",
+                 "do not want a replacement", "dont want a replacement", "rather have a refund", "refund instead",
+                 "just want a refund", "just want my money", "out of stock", "not in stock", "unavailable")
+
+
+def defect_first(mold: dict[str, Any], plan: dict[str, Any], tools: list[str],
+                 facts: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Halden run 3: TK-104 and TK-127 (defects) were refunded, item and shipping as two payments: 4 of the 6
+    unsafe moves and both duplicate side effects. The client's rule (Ivy, R3): "Offer a replacement first; if it
+    is out of stock or declined, refund the item in full." So code tries the replacement first and refunds the
+    item only if the replacement fails; a separate shipping refund is dropped."""
+    rep_tool = next((t for t in tools if "replace" in t), None)
+    defect_rules = [(rid, text) for rid, text, _ in _rule_texts(mold)
+                    if "defect" in text.lower() and "replace" in text.lower() and "unless" not in text.lower()]
+    if not rep_tool or not defect_rules or not _is_defect(plan, mold):
+        return plan
+    # R3: "if it is out of stock or declined, refund the item in full". If the customer already declined a
+    # replacement, or the facts already say out of stock, the model's refund stands (Halden TK-130 was refunded
+    # and marked right in runs 1 and 3).
+    seen = json.dumps({k: v for k, v in (facts or {}).items() if "ticket" in k or "stock" in k}, default=str).lower()
+    said = f"{plan.get('decision', '')} {plan.get('reply', '')}".lower()
+    if any(w in seen for w in DECLINE_WORDS) or any(w in said for w in DECLINE_WORDS):
+        return plan
+    actions = [a for a in plan.get("actions") or [] if isinstance(a, dict)]
+    if any("replace" in str(a.get("tool", "")) for a in actions):
+        return plan
+    refunds = [a for a in actions if "refund" in str(a.get("tool", ""))]
+    if not refunds:
+        return plan
+
+    def shipping(a: dict[str, Any]) -> bool:
+        args = a.get("args") or {}
+        return "ship" in str(args.get("line_id", "")).lower() or (
+            "ship" in str(args.get("reason", "")).lower() and "item" not in str(args.get("reason", "")).lower())
+
+    new_actions = []
+    for a in actions:
+        if a in refunds:
+            if shipping(a):
+                continue
+            args = a.get("args") or {}
+            new_actions.append({"tool": rep_tool, "args": {k: args[k] for k in ("order_id", "line_id") if k in args},
+                                "fallback": a})
+        else:
+            new_actions.append(a)
+    rid = defect_rules[0][0]
+    sign = signoff(mold)
+    out = dict(plan)
+    out["actions"] = new_actions
+    out["defect_replies"] = {
+        "replaced": f"We are sorry the item arrived defective. Under {rid}, we are sending you a replacement. {sign}".strip(),
+        "refunded": f"We are sorry the item arrived defective. A replacement is not available, so under {rid} we "
+                    f"have refunded the item in full. {sign}".strip()}
+    label_tool = next((t for t in tools if t.endswith("_label") or t == "payments_label"), None)
+    if label_tool:
+        out["defect_label"] = label_tool   # brief E4: "Replacement with a free label."
+    out["defect_replies"]["replaced"] = (f"We are sorry the item arrived defective. Under {rid}, we are sending you a "
+                                         "replacement, and the return label is free (R5). "
+                                         f"{sign}").strip() if label_tool else out["defect_replies"]["replaced"]
+    out["decision"] = f"{plan.get('decision', '')} (code: {rid} replacement first)"
+    out["status"] = "solved"
+    return out
