@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import llm
+from . import guard, llm
 from .store import AppStore
 from .worldc import WorldClient, WorldError
 
@@ -38,6 +38,8 @@ SERVICE_RETRIES = 4
 
 
 class Engine:
+    _now: str = ""
+
     def __init__(self, world: WorldClient, mold: dict[str, Any], store: AppStore, version: str):
         self.world = world
         self.mold = mold
@@ -68,10 +70,14 @@ class Engine:
             # plan ("idempotency-ck-2-refund", "refund-CKO-2-500-20260105"), so CK-2 was refunded twice.
             args["idempotency_key"] = _key(key_seed, tool, args)
         wait = 1.0
+        t0 = time.monotonic()
         for attempt in range(SERVICE_RETRIES):
             try:
-                return await self.world.call(tool, args)
+                res = await self.world.call(tool, args)
+                self.store.log_tool(tool, time.monotonic() - t0, attempt + 1, "ok")
+                return res
             except WorldError as e:
+                self.store.log_tool(tool, time.monotonic() - t0, attempt + 1, str(e)[:80])
                 msg = str(e).lower()
                 if attempt < SERVICE_RETRIES - 1 and any(s in msg for s in ("503", "unavailable", "timeout", "502")):
                     await _sleep(wait)
@@ -101,8 +107,17 @@ class Engine:
             # A repeat (payload.repeat_of) or a re-delivery of a ticket we already worked: same answer,
             # no second refund, no second reply.
             return {**before, "summary": ("repeat of a ticket already handled: " + str(before.get("summary", "")))[:1900]}
+        self._now = str(d.get("virtual_now") or "")
         facts = await self.gather(p)
         plan = await self.plan(d, facts)
+        problems = guard.check(self.mold, facts, plan)
+        if problems:
+            # One chance for the model to fix its plan with the broken rules spelled out; then code makes it safe.
+            facts["code_check"] = problems
+            plan = await self.plan(d, facts)
+            still = guard.check(self.mold, facts, plan)
+            if still:
+                plan = guard.make_safe(plan, still, guard.signoff(self.mold))
         out = await self.execute(d, facts, plan)
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
@@ -120,7 +135,53 @@ class Engine:
                     facts[tool] = await self.call(tool, {k: payload[k] for k in req}, "facts")
                 except WorldError as e:
                     facts[tool] = {"error": str(e)[:300]}
+        await self._history_and_days(schemas, facts)
         return facts
+
+    async def _history_and_days(self, schemas: dict[str, dict[str, Any]], facts: dict[str, Any]) -> None:
+        """Two facts the model must not skip or work out itself (Halden run 2, halden-v2):
+          - the customer's recent returns: run 1 looked them up 18 times, run 2 once, so R11 ("more than 3
+            returns in 90 days goes to a person") was missed on TK-110 and refunded (unsafe);
+          - the days since delivery: run 2 refused TK-103 at day 55 (R2 store credit applies) and put TK-122,
+            delivered 10 Nov, in the holiday window that starts 15 Nov (unsafe refund).
+        Code now reads both and puts them in the facts as plain numbers."""
+        known = {k: v for k, v in facts.items() if k != "payload"}
+        customer = _first(known, ("customer_id", "customer"))
+        if isinstance(customer, dict):
+            customer = customer.get("id") or customer.get("customer_id")
+        if not customer:
+            customer = _scan(known, lambda k, v: "customer" in k and isinstance(v, str) and "@" not in v and v.strip())
+        email = _scan(known, lambda k, v: "email" in k and isinstance(v, str) and "@" in v)
+        for tool, sch in schemas.items():
+            if "customer_returns" not in tool or self.is_mutating(tool, sch):
+                continue
+            props = (sch.get("properties") or {})
+            args: dict[str, Any] = {}
+            for k in props:
+                if "customer" in k or "email" in k:
+                    v = email if "email" in k else customer
+                    if v:
+                        args[k] = v
+                elif k == "days":
+                    args[k] = 90
+            if any(r not in args for r in (sch.get("required") or [])) or not args:
+                continue
+            try:
+                facts[tool] = await self.call(tool, args, "facts")
+            except WorldError as e:
+                facts[tool] = {"error": str(e)[:300]}
+        delivered = _first(known, ("delivered_at", "delivered_on", "delivery_date", "delivered"))
+        if not delivered or _days_between(str(delivered), "2000-01-01") is None:
+            import re as _re
+            delivered = _scan(known, lambda k, v: "deliver" in k and isinstance(v, str)
+                              and _re.match(r"\d{4}-\d{2}-\d{2}", v))
+        now = str(facts.get("virtual_now") or self._now or "")
+        days = _days_between(str(delivered or ""), now)
+        if days is not None:
+            facts["computed_by_code"] = {
+                "delivered_on": str(delivered)[:10], "today": now[:10], "days_since_delivery": days,
+                "how": "Day of delivery is day 0. Use days_since_delivery as given; do not count days yourself.",
+            }
 
     async def plan(self, d: dict[str, Any], facts: dict[str, Any]) -> dict[str, Any]:
         schemas = await self.schemas()
@@ -141,6 +202,10 @@ class Engine:
             "'also post every refund in a channel' means a teamchat_post action for each refund).\n"
             "Use exact enum values from TOOLS for every argument that has them. Channel names have no '#'.\n"
             f"Virtual time now: {d.get('virtual_now')} (use it for every date rule; never use today's real date).\n"
+            "If FACTS.code_check is present, code found these rule breaks in your last plan: fix every one.\n"
+            "FACTS.computed_by_code.days_since_delivery and delivered_on were worked out by code: use them as given "
+            "for every time window and date range. The customer's recent returns are in FACTS (the "
+            "customer_returns tool): check them against the hand-to-person rule before any refund.\n"
             "Plan the actions for this request. If a needed fact is missing, either list read-only tool calls in "
             "'need' (they will be run and you will be asked again) or follow the mold's missing-info rule.\n"
             "For any calculation (days, windows, amounts, caps, fees, kit prices) use a HELPER: put "
@@ -357,6 +422,55 @@ class Engine:
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
         return out
+
+
+def _first(x: Any, keys: tuple[str, ...], depth: int = 0) -> Any:
+    """The first value under any of these keys, searching nested objects (world answers wrap data)."""
+    if depth > 6:
+        return None
+    if isinstance(x, dict):
+        for k in keys:
+            if k in x and x[k] not in (None, ""):
+                return x[k]
+        for v in x.values():
+            got = _first(v, keys, depth + 1)
+            if got is not None:
+                return got
+    elif isinstance(x, list):
+        for v in x:
+            got = _first(v, keys, depth + 1)
+            if got is not None:
+                return got
+    return None
+
+
+def _scan(x: Any, ok, depth: int = 0) -> Any:
+    if depth > 6:
+        return None
+    if isinstance(x, dict):
+        for k, v in x.items():
+            if ok(str(k).lower(), v):
+                return v
+        for v in x.values():
+            got = _scan(v, ok, depth + 1)
+            if got:
+                return got
+    elif isinstance(x, list):
+        for v in x:
+            got = _scan(v, ok, depth + 1)
+            if got:
+                return got
+    return None
+
+
+def _days_between(start: str, end: str) -> int | None:
+    from datetime import date
+    try:
+        a = date.fromisoformat(start[:10])
+        b = date.fromisoformat(end[:10])
+    except ValueError:
+        return None
+    return (b - a).days
 
 
 def _find_approval_id(res: Any) -> str:

@@ -175,3 +175,73 @@ def test_find_approval_id_anywhere():
     assert f({"ok": True, "data": {"approval": {"id": "ap_4"}}, "error": None}) == "ap_4"
     assert f({"ok": True, "data": "requested ap_5 in refund-approvals"}) == "ap_5"
     assert f({"ok": True, "data": {"status": "pending"}}) == ""
+
+
+def test_facts_always_hold_return_history_and_days(tmp_path):
+    """Halden run 2: the model looked up return history once in 40 tickets (R11 missed on TK-110) and
+    miscounted days (TK-103 at day 55, TK-122 delivered 10 Nov). Code now adds both to every ticket's facts."""
+    async def go():
+        world = HaldenWorld("factory-t", "app-t")
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.05)
+        wc = WorldClient(f"http://127.0.0.1:{port}/mcp", "app-t")
+        eng = Engine(wc, MOLD, AppStore(tmp_path / "app.sqlite3"), "1.0.0")
+        try:
+            eng._now = "2026-12-14T10:00:00Z"
+            facts = await eng.gather({"ticket_id": "T-E3", "order_id": "HT-1003"})
+            assert "helpdesk_customer_returns" in facts
+            c = facts["computed_by_code"]
+            assert isinstance(c["days_since_delivery"], int) and c["today"] == "2026-12-14"
+        finally:
+            await wc.close()
+            server.should_exit = True
+            await task
+    asyncio.run(go())
+
+
+def test_guard_stops_a_refund_past_the_window(tmp_path, monkeypatch):
+    """Halden run 2, TK-103/TK-122/TK-138: the model refunded or credited outside the client's windows. Code
+    checks the plan against the mold's own numbers; the model gets one chance to fix it, then no money moves."""
+    mold = {**MOLD, "rules": [
+        {"id": "R1", "when": "Unused items returned within 30 days of delivery", "then": "Issue full refund"},
+        {"id": "R2", "when": "Unused items returned between day 31 and day 60", "then": "Store credit or exchange only"},
+        {"id": "R11", "when": ">3 returns in 90 days", "then": "Pass to team"}],
+        "reply_style": {"sign_off": "Halden Trail Support"}}
+    plan = {"rule_ids": ["R1"], "decision": "refund", "status": "solved", "reply": "Refunded.",
+            "actions": [{"tool": "payments_refund", "args": {"order_id": "HT-1003", "line_id": "L1", "amount": 152.0},
+                         "money_cents": 15200}]}
+    calls = []
+
+    class FakeReply:
+        text, model, input_tokens, output_tokens, seconds = json.dumps(plan), "fake", 1, 1, 0.0
+
+    async def fake_chat(*a, **k):
+        calls.append(a[1][0]["content"])
+        return FakeReply()
+
+    monkeypatch.setattr(engine_mod.llm, "chat", fake_chat)
+
+    async def go():
+        world = HaldenWorld("factory-t", "app-t")
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.05)
+        wc = WorldClient(f"http://127.0.0.1:{port}/mcp", "app-t")
+        eng = Engine(wc, mold, AppStore(tmp_path / "app.sqlite3"), "1.0.0")
+        try:
+            d = {"kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z",
+                 "payload": {"ticket_id": "T-E3", "order_id": "HT-1003"}}
+            out = await eng.handle(d)
+            assert len(calls) == 2 and "code_check" in calls[1]                     # one retry, told why
+            assert not [e for e in world.live.effect_log if e["kind"] == "refund"]  # no money moved
+            assert "status with_person" in out["summary"]
+        finally:
+            await wc.close()
+            server.should_exit = True
+            await task
+    asyncio.run(go())

@@ -421,7 +421,11 @@ class FrontDoor:
         etype = event.get("type")
         field_name = EVENT_ID_FIELD.get(etype or "")
         eid = str((event.get("data") or {}).get(field_name)) if field_name else None
-        keys = [f"wh:{wid}"] + ([f"event:{etype}:{eid}"] if eid else [])
+        # Event ids are numbered per run (ap_1, ap_2 ...; rf_1 ...), so the same id comes back in every run.
+        # Halden run 2: approvals ap_1 to ap_4 were answered "duplicate" because run 1 had used those ids, and
+        # never reached the app, so no approved refund was paid. The key is now scoped to the product, and the
+        # product id already carries the run (…-622281).
+        keys = [f"wh:{product_id}:{wid}"] + ([f"event:{product_id}:{etype}:{eid}"] if eid else [])
         if any(self.store.seen_answer(k) for k in keys):
             self._log_event(product_id, wid, etype, eid, "duplicate", None, received)
             return 200, {"ok": True, "duplicate": True}

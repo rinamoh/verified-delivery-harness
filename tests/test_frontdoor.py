@@ -329,3 +329,24 @@ def test_contract_check_rules_that_failed_on_16_dec(tmp_path):
             r2 = await c.call("deliver", d)
             assert r1 == r2 and r1["status"] == "rejected" and None not in r1.values()
     run(go())
+
+
+def test_same_event_id_in_a_new_run_reaches_its_app(tmp_path):
+    """Halden run 2: ap_1..ap_4 were dropped as duplicates because run 1 had used the same ids.
+    The same approval id for another product (another run) must reach that product's app; a true
+    duplicate for the same product must still not."""
+    async def go():
+        async with running_frontdoor(tmp_path) as (door, c):
+            got = []
+
+            async def forward(product_id, event, timeout_s=None, path=None):
+                got.append((product_id, event["data"]["approval_id"]))
+                return {"ok": True}, "1.0.0"
+
+            door.traffic.forward = forward
+            ev = {"type": "approval.decided", "data": {"approval_id": "ap_1", "decision": "approved"}}
+            assert (await door.handle_event("halden--run1", "relay-a", ev))[1] == {"ok": True}
+            assert (await door.handle_event("halden--run1", "relay-b", ev))[1].get("duplicate")
+            assert (await door.handle_event("halden--run2", "relay-c", ev))[1] == {"ok": True}
+            assert got == [("halden--run1", "ap_1"), ("halden--run2", "ap_1")]
+    run(go())

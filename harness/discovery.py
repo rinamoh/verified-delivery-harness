@@ -30,7 +30,7 @@ from .world import WorldClient, WorldError
 QUESTION_MAX_CHARS = 500
 QUESTIONS_PER_ORDER = 60
 RESERVE_FOR_CHANGE = 15
-ROUND1_PER_PERSON = 10
+ROUND1_PER_PERSON = 14
 
 # Topic questions by the kind of role a person has. Specific on purpose: "vague questions get vague answers".
 TOPIC_QUESTIONS: dict[str, list[str]] = {
@@ -50,18 +50,18 @@ TOPIC_QUESTIONS: dict[str, list[str]] = {
     "support": [
         "Please walk me through each return or refund rule in order, with the exact time windows and how days are "
         "counted (is the delivery day day 0 or day 1?).",
-        # One topic per question. Halden run 1: this used to be one question about five topics, and Ivy
-        # answered only R3 (defects). R4, R7, R8 and R12 were never heard, and tickets that look like them
-        # (a pan out of a cook kit, a beanie set, a pack missing its rain cover) were refunded anyway.
-        "How are final-sale items handled when a customer asks to return one?",
-        "How are gifts handled: who gets the refund or credit when the person returning it did not buy it?",
-        "How are items bought as part of a kit, set or bundle handled when only one piece comes back?",
-        "How are incomplete returns handled, when a part or accessory is missing from the item sent back?",
-        "How are worn, used or washed items handled when the customer wants to return them?",
-        "When a customer gets store credit or an exchange, which tool or action issues it, and how is the amount "
-        "worked out?",
+        "What happens with final-sale items, defective items, gifts, incomplete returns and items from kits?",
         "How should replies to customers be written: length, tone, what they must mention, and how to sign them?",
         "What should happen when a customer gives no order number and their email does not match an order?",
+        # Added after run 1, kept AFTER run 1's own questions so none of those is lost. Halden run 2: putting
+        # these in place of the combined question dropped "defective items" and pushed the R9 question past the
+        # per-person limit, so R3 and R9 were never heard and TK-104 and TK-127 were refunded against R3.
+        "How are defective items handled: what is offered first, for how long, and what if that is not possible?",
+        "How are final-sale items handled when a customer asks to return one?",
+        "How are items bought as part of a kit, set or bundle handled when only one piece comes back?",
+        "How are incomplete returns handled, when a part or accessory is missing from the item sent back?",
+        "How are gifts handled: who gets the refund or credit when the person returning it did not buy it?",
+        "How are worn, used or washed items handled when the customer wants to return them?",
     ],
     "it": [
         "Which systems and tools should the software use, and are there test-mode or safety rules for them?",
@@ -178,10 +178,8 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
         for q in qs[:ROUND1_PER_PERSON]:
             await iv.ask(pid, q)
 
-    # Round 1b: numbered rules we have not heard. Halden's people answer one numbered rule per question
-    # (R1, R2, R3, R5 ...). Any number missing between R1 and the highest one heard (and the two after it) is
-    # asked for by number, first to the person who gave the most rules.
-    await _rule_sweep(iv, people)
+    # (Run 2 tried asking for missing rule numbers, "What does rule R8 say?". The people answered "Ask me about
+    # a specific one", so that step was removed: it spent 14 questions and found nothing.)
 
     # Round 2: follow-ups where an answer left a gap.
     if use_model and iv.conversation:

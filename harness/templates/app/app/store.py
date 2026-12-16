@@ -23,6 +23,7 @@ class AppStore:
         CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, at REAL);
         CREATE TABLE IF NOT EXISTS handled (seed TEXT PRIMARY KEY, result TEXT, version TEXT, at REAL);
         CREATE TABLE IF NOT EXISTS model_calls (at REAL, model TEXT, input_tokens INT, output_tokens INT, seconds REAL);
+        CREATE TABLE IF NOT EXISTS tool_calls (at REAL, tool TEXT, seconds REAL, attempts INT, outcome TEXT);
         """)
 
     @staticmethod
@@ -98,6 +99,15 @@ class AppStore:
     def first_time(self, event_id: str) -> bool:
         with self._lock:
             return self._db.execute("INSERT OR IGNORE INTO events VALUES (?,?)", (event_id, time.time())).rowcount == 1
+
+    def log_tool(self, tool: str, seconds: float, attempts: int, outcome: str) -> None:
+        """Timing only (Halden run 2 had 7 late answers and no record of where the time went)."""
+        try:
+            with self._lock:
+                self._db.execute("INSERT INTO tool_calls VALUES (?,?,?,?,?)",
+                                 (time.time(), tool, round(seconds, 3), attempts, outcome))
+        except sqlite3.Error:
+            pass
 
     def log_model(self, reply: Any) -> None:
         with self._lock:
