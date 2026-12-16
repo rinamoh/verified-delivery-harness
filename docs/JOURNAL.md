@@ -109,21 +109,48 @@ Fixes:
 
 Tests: 28 pass, including a new `tests/test_v54.py` with one test per fix.
 
-## 5. A run stuck "open" after Ctrl+C (Wed 16 Dec, 11:00)
+## 5. A second run that never started building (Wed 16 Dec, 10:45 to 11:45)
 
-**Problem.** The harness (still on 5.3) took the order of a new practice run, and then it was stopped with
-Ctrl+C to switch to v5.4. Sim Hours kept the run open, waiting for `mark_build_complete`. The restarted
-harness showed only `/relay` polling lines, because the order had already been delivered and acknowledged,
-so Sim Hours would not send it again. Sim Hours has no button to end a run early; the run waits until its
-time limit.
+**What we saw.** A new practice run opened, but the harness only showed relay polling lines. Sim Hours
+kept the run "open" and allows one open run at a time, with no button to end it early.
 
-**Fix (v5.5).** On start, the harness now resumes from its own database. For every run whose world has
-not expired, it restarts the live version of each product (the app processes die with the harness, and
-without this every ticket would fail after a restart) and runs again every order that was not finished.
-A crash or a Ctrl+C during the graded run no longer loses the run. Test:
+**First guess (wrong).** We thought Ctrl+C had stopped the harness after it took the order. We added
+resume-after-restart (v5.5), which is useful anyway: after a crash or a restart, the harness restarts the
+live apps and finishes unfinished orders of runs that are still open.
+
+**Real cause, found from the harness database.** The list of saved orders had only run 1's orders. Sim
+Hours reuses the same order id (`check-order-1`) and request ids (`CK-1`) in every run of a scenario. The
+harness keyed orders on the order id alone, so it treated the second run's order as a repeat of run 1's.
+It answered "accepted", exactly as the contract asks for a true repeat, and built nothing. Deliveries had
+the same flaw: a `CK-1` in a new run would have got run 1's stored answer.
+
+**Fix (v5.6).**
+- The same order id from a different run is a new order.
+- Each run gets its own product id (a short piece of the run id is added), so a new run gets a fresh repo,
+  fresh app data and fresh deliveries.
+- Deliveries are keyed on product and request id together.
+- A true repeat within one run still gets the identical answer, so Check contract still passes.
+
+Tests: `test_same_order_id_in_a_new_run_is_a_new_order`,
+`test_same_request_id_in_two_products_is_two_deliveries`, and
 `test_restart_resumes_unfinished_orders_of_open_runs`.
 
-## 6. Next (to be filled in after each run)
+**Lesson.** Ids are only unique inside the scope that issued them. Always key on (run, id).
+
+## 6. A GitHub timeout failed a whole order (Wed 16 Dec, 12:20)
+
+**Problem.** In practice run 2, discovery worked: Sam was interviewed. Then the order failed at the "repo"
+step with `ReadTimeout`. A slow GitHub answer raised a network error that the code did not catch, so the
+whole order stopped. The `git push` also ran on the main loop, where a slow push could have delayed
+deliveries.
+
+**Fix (v5.7).**
+- GitHub calls retry 3 times. After that, the step carries on without GitHub and says so in the order note.
+- `git` commands time out after 120 s, and a push runs in the background so tickets keep flowing.
+- On start, the harness gives a failed order one more try if its run is still open. A run is never lost
+  to a passing network error.
+
+## 7. Next (to be filled in after each run)
 
 - Free factory-contract-check run 2 on v5.4: _score and per-axis results go here._
 - Halden graded run (marked as graded in Sim Hours): _run id, score and the version it built go here and

@@ -104,9 +104,16 @@ class Store:
 
     # ---------- orders ----------
     def add_order(self, o: dict[str, Any]) -> bool:
-        """Insert an order. Returns False if this order_id was already seen (the same order twice is one order)."""
+        """Insert an order. Returns False if this order_id was already seen in the same run (the same order twice
+        is one order). Sim Hours reuses order ids across runs of one scenario ("check-order-1" in every
+        contract-check run), so an order_id from a *different* run is a new order: the old row is replaced.
+        Before 16 Dec this was keyed on order_id alone, and a second run's order was answered "accepted" and
+        never built."""
         now = time.time()
         with self._lock:
+            old = self._db.execute("SELECT run_id FROM orders WHERE order_id=?", (o["order_id"],)).fetchone()
+            if old is not None and o.get("run_id") and old["run_id"] and old["run_id"] != o.get("run_id"):
+                self._db.execute("DELETE FROM orders WHERE order_id=?", (o["order_id"],))
             cur = self._db.execute(
                 "INSERT OR IGNORE INTO orders (order_id, run_id, kind, product_id, client_name, request_text, world_json,"
                 " virtual_now, model_gateway_json, state, stage, note, created_at, updated_at)"
@@ -200,13 +207,13 @@ class Store:
             cur = self._db.execute(
                 "INSERT OR IGNORE INTO deliveries (request_id, product_id, kind, virtual_now, payload_json, state, received_at)"
                 " VALUES (?,?,?,?,?,?,?)",
-                (d["request_id"], d["product_id"], d.get("kind"), d.get("virtual_now"), json.dumps(d.get("payload")),
+                (delivery_key(d), d["product_id"], d.get("kind"), d.get("virtual_now"), json.dumps(d.get("payload")),
                  "in_progress", time.time()),
             )
             if cur.rowcount == 1:
                 return "new", None
-            self._db.execute("UPDATE deliveries SET repeats = repeats + 1 WHERE request_id=?", (d["request_id"],))
-            r = self._db.execute("SELECT * FROM deliveries WHERE request_id=?", (d["request_id"],)).fetchone()
+            self._db.execute("UPDATE deliveries SET repeats = repeats + 1 WHERE request_id=?", (delivery_key(d),))
+            r = self._db.execute("SELECT * FROM deliveries WHERE request_id=?", (delivery_key(d),)).fetchone()
             return r["state"], _delivery_row(r)
 
     def finish_delivery(self, request_id: str, result: dict[str, Any], served_by_version: str | None) -> None:
@@ -224,6 +231,12 @@ class Store:
         with self._lock:
             r = self._db.execute("SELECT * FROM deliveries WHERE request_id=?", (request_id,)).fetchone()
         return _delivery_row(r) if r else None
+
+
+def delivery_key(d: dict[str, Any]) -> str:
+    """Request ids repeat across runs ("CK-1" in every contract-check run); product ids do not (they carry the
+    run), so the pair is unique. Stored in the request_id column."""
+    return f"{d['product_id']}|{d['request_id']}"
 
 
 def _order_row(r: sqlite3.Row) -> dict[str, Any]:

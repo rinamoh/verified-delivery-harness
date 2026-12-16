@@ -28,7 +28,7 @@ from . import signature
 from .config import Settings
 from .records import Records
 from .traffic import Traffic
-from .store import Store
+from .store import delivery_key, Store
 
 # The background work for an order: discovery, build, checks, deploy. Defined in orders.py.
 Pipeline = Callable[[dict[str, Any]], Awaitable[None]]
@@ -206,7 +206,7 @@ class FrontDoor:
         if o["kind"] == "change" and not o.get("product_id"):
             return {"accepted": False, "product_id": None, "message": "a change order needs product_id"}
         if not o.get("product_id"):
-            o["product_id"] = _product_id_for(o["client_name"], o["order_id"])
+            o["product_id"] = _product_id_for(o["client_name"], o["order_id"], o.get("run_id"))
         self.records.order(o)
         is_new = self.store.add_order(o)
         if not is_new:
@@ -243,7 +243,10 @@ class FrontDoor:
                 except Exception as e:  # keep going: other products and orders still matter
                     done.append(f"could not restart {pid} {live}: {type(e).__name__}: {e}"[:200])
         for o in orders:
-            if o["state"] not in ("live", "failed"):
+            # Unfinished orders, and failed ones (one more try per start): a failure such as a GitHub timeout
+            # should not cost a whole run while the run is still open.
+            retry_failed = o["state"] == "failed" and (o["kind"] == "change" or not self.store.live_version(o["product_id"]))
+            if o["state"] not in ("live", "failed") or retry_failed:
                 self.store.set_order_state(o["order_id"], "queued", note="resumed after a restart")
                 task = asyncio.create_task(self._run_pipeline(o["order_id"]))
                 self._tasks.add(task)
@@ -285,7 +288,7 @@ class FrontDoor:
 
         if state == "in_progress":
             # The same request is being served right now (Sim Hours retried, or sent it twice). Wait for that one.
-            task = self._pending.get(d["request_id"])
+            task = self._pending.get(delivery_key(d))
             if task is not None:
                 try:
                     result, version = await asyncio.wait_for(asyncio.shield(task), timeout=budget)
@@ -294,7 +297,7 @@ class FrontDoor:
                     pass
             deadline = received + budget
             while time.time() < deadline:
-                done = self.store.get_delivery(d["request_id"])
+                done = self.store.get_delivery(delivery_key(d))
                 if done and done["state"] == "done":
                     return done["result"]
                 await asyncio.sleep(0.2)
@@ -302,19 +305,19 @@ class FrontDoor:
 
         # First time we see this request_id.
         task = asyncio.create_task(self._serve(d))
-        self._pending[d["request_id"]] = task
+        self._pending[delivery_key(d)] = task
         try:
             result, version = await asyncio.wait_for(asyncio.shield(task), timeout=budget)
         except asyncio.TimeoutError:
             # The app is still working. We keep the task running so its answer is stored for the retry,
             # and tell Sim Hours the request is accepted and will finish later.
-            task.add_done_callback(lambda t: self._pending.pop(d["request_id"], None))
+            task.add_done_callback(lambda t: self._pending.pop(delivery_key(d), None))
             return self._answer(d, "deferred", None, "accepted; still being handled")
         except Exception as e:
-            self._pending.pop(d["request_id"], None)
-            self.store.release_claim(d["request_id"])  # so Sim Hours' one retry can be served
+            self._pending.pop(delivery_key(d), None)
+            self.store.release_claim(delivery_key(d))  # so Sim Hours' one retry can be served
             raise RuntimeError(f"delivery could not be served: {e}") from e
-        self._pending.pop(d["request_id"], None)
+        self._pending.pop(delivery_key(d), None)
         return result
 
     async def _serve(self, d: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -339,7 +342,7 @@ class FrontDoor:
         if status not in ("handled", "deferred", "rejected"):
             status = "rejected"
         result = self._answer(d, status, version, app_answer.get("summary"))
-        self.store.finish_delivery(d["request_id"], result, version)
+        self.store.finish_delivery(delivery_key(d), result, version)
         self._record(self._run_id_for(d["product_id"]), d, result, version, received, repeat=False)
         return result, version
 
@@ -488,10 +491,13 @@ class FrontDoor:
         return SignatureMiddleware(inner, self.settings, self.store, on_webhook=self.handle_webhook)
 
 
-def _product_id_for(client_name: str, order_id: str) -> str:
+def _product_id_for(client_name: str, order_id: str, run_id: str | None = None) -> str:
+    """One product per order per run: a new run of the same scenario builds a new product (its own repo,
+    app data and deliveries), so nothing from an earlier run leaks into it."""
     import re
     slug = re.sub(r"[^a-z0-9]+", "-", client_name.lower()).strip("-")[:40] or "product"
-    return f"{slug}-{order_id[-8:]}"
+    run = re.sub(r"[^a-z0-9]", "", (run_id or "").lower())[-6:]
+    return f"{slug}-{order_id[-8:]}" + (f"-{run}" if run else "")
 
 
 def _still_open(world: dict[str, Any]) -> bool:

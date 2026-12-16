@@ -176,7 +176,7 @@ class OrderPipeline:
                 repo_url = await self.github.ensure_repo(pid, f"{order.get('client_name')}: built by the Verified "
                                                               f"Delivery Harness", private=_private())
                 await self.github.ensure_repo(f"{pid}-checks", "Examiner checks (hidden from builders)", private=True)
-            except GitHubError as e:
+            except Exception as e:  # no GitHub repo: build locally, say so in the note and RELEASES.md
                 self.store.set_order_state(oid, "building", stage="repo", note=f"GitHub: {e}"[:300])
         init_repo(repo)
         init_repo(checks)
@@ -274,7 +274,7 @@ class OrderPipeline:
         if self.github:
             try:
                 return await self.github.identity()
-            except GitHubError:
+            except Exception:
                 pass
         return LOCAL_IDENTITY
 
@@ -282,8 +282,9 @@ class OrderPipeline:
         if not self.github:
             return
         try:
-            push(repo, await self.github.push_url(name))
-        except GitHubError:
+            url = await self.github.push_url(name)
+            await asyncio.to_thread(push, repo, url)  # off the event loop: deliveries keep flowing
+        except Exception:
             pass  # the build goes on; the release notes and order note say the push failed
 
     async def _issue(self, pid: str, title: str, body: str) -> int | None:
@@ -291,7 +292,7 @@ class OrderPipeline:
             return None
         try:
             return await self.github.open_issue(pid, title, body)
-        except GitHubError:
+        except Exception:
             return None
 
     async def _close_or_comment(self, pid: str, issue: int | None, res: build.StageResult) -> None:
@@ -305,7 +306,7 @@ class OrderPipeline:
                 await self.github.comment(pid, issue, "Left out by the gate after "
                                           f"{res.tries} tries. Last failures:\n```\n{res.failures[:3000]}\n```\n"
                                           "The app does this calculation with the model until a later build fixes it.")
-        except GitHubError:
+        except Exception:
             pass
 
 

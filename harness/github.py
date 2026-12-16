@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import asyncio
+
 import httpx
 import jwt
 
@@ -63,8 +65,20 @@ class GitHubApp:
     async def _req(self, method: str, path: str, *, token: str | None = None, app: bool = False,
                    json: Any = None, ok: tuple[int, ...] = (200, 201)) -> Any:
         auth = f"Bearer {self.app_jwt()}" if app else f"token {token or await self.token()}"
-        r = await self._http.request(method, API + path, json=json, headers={
-            "Authorization": auth, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+        # GitHub is slow now and then (a ReadTimeout failed a whole order on 16 Dec): retry, then raise
+        # GitHubError, which every caller treats as "carry on without GitHub for this step".
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                r = await self._http.request(method, API + path, json=json, headers={
+                    "Authorization": auth, "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28"})
+                break
+            except httpx.HTTPError as e:
+                last = e
+                await asyncio.sleep(2 * (attempt + 1))
+        else:
+            raise GitHubError(f"{method} {path}: {type(last).__name__} after 3 tries")
         if r.status_code not in ok:
             raise GitHubError(f"{method} {path}: HTTP {r.status_code}: {r.text[:300]}")
         return r.json() if r.content else None
@@ -122,8 +136,11 @@ class GitHubApp:
 
 # ---------------------------------------------------------------------- local git (no secrets in .git/config)
 def git(repo_dir: Path, *args: str, env: dict[str, str] | None = None, check: bool = True) -> str:
-    r = subprocess.run(["git", *args], cwd=repo_dir, capture_output=True, text=True,
-                       env={**os.environ, **(env or {})}, timeout=300)
+    try:
+        r = subprocess.run(["git", *args], cwd=repo_dir, capture_output=True, text=True,
+                           env={**os.environ, **(env or {})}, timeout=120)
+    except subprocess.TimeoutExpired:
+        raise GitHubError(f"git {args[0]} timed out") from None
     if check and r.returncode != 0:
         # Never echo the push URL: it carries a token.
         raise GitHubError(f"git {args[0]} failed: {r.stderr.strip()[:300]}")

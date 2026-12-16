@@ -70,9 +70,11 @@ def test_restart_resumes_unfinished_orders_of_open_runs(tmp_path):
                 "world": {"mcp_url": "https://simhours.example/api/mcp", "factory_token": "f", "app_token": "a",
                           "expires_at": expires}}
 
-    for o in (order("open", "2099-01-01T00:00:00Z"), order("old", "2020-01-01T00:00:00Z")):
+    for o in (order("open", "2099-01-01T00:00:00Z"), order("old", "2020-01-01T00:00:00Z"),
+              order("fail", "2099-01-01T00:00:00Z")):
         store.add_order(o)
         store.set_order_state(o["order_id"], "building", stage="stages x3")
+    store.set_order_state("fail", "failed", stage="repo", note="ReadTimeout")
 
     async def go():
         door = FrontDoor(settings, store, Records(settings.records_dir), Traffic(store), pipeline,
@@ -82,4 +84,30 @@ def test_restart_resumes_unfinished_orders_of_open_runs(tmp_path):
         return lines
 
     lines = asyncio.run(go())
-    assert ran == ["open"] and lines == ["resumed order open"]
+    assert sorted(ran) == ["fail", "open"] and sorted(lines) == ["resumed order fail", "resumed order open"]
+
+
+def test_same_order_id_in_a_new_run_is_a_new_order(tmp_path):
+    from harness.frontdoor import _product_id_for
+    from harness.store import Store
+
+    store = Store(tmp_path / "h.sqlite3")
+    o = {"order_id": "check-order-1", "run_id": "run-a", "kind": "new_product", "product_id": "p-a",
+         "client_name": "c", "request_text": "t", "world": {}}
+    assert store.add_order(o) is True
+    assert store.add_order(o) is False  # same run, same order: one order (Check contract)
+    assert store.add_order({**o, "run_id": "run-b", "product_id": "p-b"}) is True  # next run: build again
+    assert store.get_order("check-order-1")["run_id"] == "run-b"
+    a = _product_id_for("Contract check shop", "check-order-1", "01a27dae-bef0-71fd-aae1-4350c6e5d3c3")
+    b = _product_id_for("Contract check shop", "check-order-1", "01a27dbf-0000-7000-8000-000000abc123")
+    assert a != b and a.startswith("contract-check-shop-")
+
+
+def test_same_request_id_in_two_products_is_two_deliveries(tmp_path):
+    from harness.store import Store
+
+    store = Store(tmp_path / "h.sqlite3")
+    d = {"product_id": "p-a", "request_id": "CK-1", "kind": "ticket.created", "payload": {}}
+    assert store.claim_delivery(d)[0] == "new"
+    assert store.claim_delivery(d)[0] == "in_progress"
+    assert store.claim_delivery({**d, "product_id": "p-b"})[0] == "new"
