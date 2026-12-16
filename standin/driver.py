@@ -145,6 +145,30 @@ async def play(harness_url: str, secret: str, build_timeout_s: float = 3600.0) -
                                                                          **signature.sign(webhook_secret, body)})
                     webhooks.append({"approval_id": appr_id, "status": r.status_code})
         report["webhooks"] = webhooks
+        # 5. the holiday change order, while traffic continues
+        change_id = f"{order_id}-change"
+        await door.call("submit_order", {
+            "order_id": change_id, "run_id": run_id, "kind": "change", "product_id": product_id,
+            "client_name": "Halden Trail", "virtual_now": world.virtual_now,
+            "request_text": "Holiday change: 45 days for deliveries Nov 15-Dec 31, +10% on late-return credit, "
+                            "approval limit $150.",
+            "world": {"mcp_url": f"http://127.0.0.1:{port}/mcp", "factory_token": factory, "app_token": app,
+                      "webhook_secret": webhook_secret, "inbound_url": f"http://127.0.0.1:{port}/inbound",
+                      "inbound_secret": inbound_secret, "expires_at": "2026-12-14T23:59:00Z"}})
+        during = []
+        deadline = time.monotonic() + build_timeout_s
+        while time.monotonic() < deadline and not world.change_live:
+            during.append(await door.call("deliver", {"product_id": product_id, "request_id": f"req-{uuid.uuid4().hex[:8]}",
+                                                       "kind": "ticket.created", "virtual_now": world.virtual_now,
+                                                       "payload": {"ticket_id": "T-E1", "order_id": "HT-1001"}}))
+            await asyncio.sleep(0.5)
+        report["change_status"] = await door.call("order_status", {"order_id": change_id})
+        report["change_live"] = world.change_live
+        report["during_change"] = during
+        report["after_change"] = await door.call("deliver", {"product_id": product_id,
+                                                             "request_id": f"req-{uuid.uuid4().hex[:8]}",
+                                                             "kind": "ticket.created", "virtual_now": world.virtual_now,
+                                                             "payload": {"ticket_id": "T-E10", "order_id": "HT-1010"}})
         report["answers"] = answers
         report["score"] = score(world)
         return report

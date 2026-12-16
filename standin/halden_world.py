@@ -196,7 +196,9 @@ class HaldenWorld:
             """The brief, the people, virtual time and phase (web brief, 15 Dec)."""
             self._factory_only()
             return {"client_name": "Halden Trail", "brief": CLIENT_REQUEST,
-                    "people": [{"id": k, "name": v["name"], "role": v["role"]} for k, v in PEOPLE.items()],
+                    "people": [{"id": k, "display_name": v["name"], "role": v["role"],
+                                "suggested_questions": [f"What should I know about {v['ask_about']}?"]}
+                               for k, v in PEOPLE.items()],
                     "virtual_now": self.virtual_now, "phase": self.phase}
 
         @m.tool(structured_output=True)
@@ -227,13 +229,13 @@ class HaldenWorld:
 
         @m.tool(structured_output=True)
         def report_change_live(order_id: str, version: str, commit_sha: str = "",
-                               endpoints: list[str] | None = None) -> dict[str, Any]:
+                               endpoints: dict[str, Any] | None = None) -> dict[str, Any]:
             self._factory_only()
             if not self.build_complete:
                 return {"error": "build_not_complete"}
             self.change_live.append({"order_id": order_id, "version": version, "commit_sha": commit_sha,
                                      "endpoints": endpoints or []})
-            return {"ok": True}
+            return {"order_id": order_id, "version": version, "seq": len(self.change_live)}
 
         @m.tool(structured_output=True)
         def practice_reset() -> dict[str, Any]:

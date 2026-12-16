@@ -46,6 +46,8 @@ WEBHOOK_APP_TIMEOUT_S = 8.0
 EVENT_ID_FIELD = {"approval.decided": "approval_id", "refund.settled": "refund_id"}
 # How long one app call may run in the background after we answered "deferred".
 APP_TIMEOUT_S = 600.0
+# Longest a ticket waits for a change order to go live before the old version serves it.
+CHANGE_HOLD_S = 60.0
 
 
 class SignatureMiddleware:
@@ -218,6 +220,37 @@ class FrontDoor:
         task.add_done_callback(self._tasks.discard)
         return {"accepted": True, "product_id": o["product_id"], "message": ORDER_ACCEPTED}
 
+    async def resume(self) -> list[str]:
+        """After a restart (Ctrl+C, a crash, a reboot), pick up where the harness stopped, for every run that
+        is still open (its world has not expired):
+          1. start again the live version of each product: the app processes died with the harness, and
+             without this every ticket would fail;
+          2. run again every order that was not finished (queued, discovering, building, ...).
+        Without this, an order the harness had taken before stopping is lost and the Sim Hours run waits
+        for mark_build_complete until its time limit (seen on 16 Dec)."""
+        done: list[str] = []
+        orders = [o for o in self.store.all_orders()
+                  if o.get("stage") != "contract_check" and _still_open(o.get("world") or {})]
+        restarted: set[str] = set()
+        for o in reversed(orders):  # newest order first: its world token is the freshest
+            pid = o["product_id"]
+            live = self.store.live_version(pid)
+            if live and pid not in restarted and hasattr(self.pipeline, "redeploy"):
+                restarted.add(pid)
+                try:
+                    await self.pipeline.redeploy(o, live, self.store.version_sha(pid, live))
+                    done.append(f"restarted {pid} {live}")
+                except Exception as e:  # keep going: other products and orders still matter
+                    done.append(f"could not restart {pid} {live}: {type(e).__name__}: {e}"[:200])
+        for o in orders:
+            if o["state"] not in ("live", "failed"):
+                self.store.set_order_state(o["order_id"], "queued", note="resumed after a restart")
+                task = asyncio.create_task(self._run_pipeline(o["order_id"]))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+                done.append(f"resumed order {o['order_id']}")
+        return done
+
     async def _run_pipeline(self, order_id: str) -> None:
         order = self.store.get_order(order_id)
         assert order is not None
@@ -237,10 +270,11 @@ class FrontDoor:
         out = {"state": o["state"], "stage": o["stage"], "note": o["note"], "release": version}
         return {k: v for k, v in out.items() if v is not None}
 
-    async def deliver(self, d: dict[str, Any]) -> dict[str, Any]:
+    async def deliver(self, d: dict[str, Any], deadline_s: float | None = None) -> dict[str, Any]:
         """Exactly once: claim the request_id, serve it once, and return the stored answer to every repeat."""
         received = time.time()
-        budget = self.settings.deliver_deadline_s - DEADLINE_MARGIN_S
+        # The relay tells us each item's real deadline (e.g. 120 s for Halden); otherwise the contract default.
+        budget = (deadline_s if deadline_s is not None else self.settings.deliver_deadline_s) - DEADLINE_MARGIN_S
         run_id = self._run_id_for(d["product_id"])
         state, row = self.store.claim_delivery(d)
 
@@ -286,6 +320,15 @@ class FrontDoor:
     async def _serve(self, d: dict[str, Any]) -> tuple[dict[str, Any], str]:
         received = time.time()
         try:
+            if self._building(d["product_id"]):
+                if self.store.live_version(d["product_id"]) is None:
+                    # The order is still being built: wait for the first live version. The front door answers
+                    # "deferred" at the deadline and this task goes on, so the ticket is still handled once.
+                    await self._wait_live(d["product_id"], APP_TIMEOUT_S)
+                elif self._changing(d["product_id"]):
+                    # A change order is being applied (seconds): hold the ticket so it is served by the
+                    # changed version, as the client asked "from now on".
+                    await self._wait_change(d["product_id"], CHANGE_HOLD_S)
             app_answer, version = await self.traffic.forward(d["product_id"], d, timeout_s=APP_TIMEOUT_S)
         except LookupError as e:
             # No live version of this product (unknown product, or nothing deployed yet). Answer instead of
@@ -299,6 +342,29 @@ class FrontDoor:
         self.store.finish_delivery(d["request_id"], result, version)
         self._record(self._run_id_for(d["product_id"]), d, result, version, received, repeat=False)
         return result, version
+
+    def _building(self, product_id: str) -> bool:
+        with self.store._lock:
+            r = self.store._db.execute("SELECT 1 FROM orders WHERE product_id=? AND state NOT IN ('live','failed')"
+                                       " AND stage IS NOT 'contract_check' LIMIT 1", (product_id,)).fetchone()
+        return r is not None
+
+    def _changing(self, product_id: str) -> bool:
+        with self.store._lock:
+            r = self.store._db.execute("SELECT 1 FROM orders WHERE product_id=? AND kind='change' AND state NOT IN"
+                                       " ('live','failed') AND stage IS NOT 'contract_check' LIMIT 1",
+                                       (product_id,)).fetchone()
+        return r is not None
+
+    async def _wait_change(self, product_id: str, max_s: float) -> None:
+        end = time.monotonic() + max_s
+        while time.monotonic() < end and self._changing(product_id):
+            await asyncio.sleep(0.5)
+
+    async def _wait_live(self, product_id: str, max_s: float) -> None:
+        end = time.monotonic() + max_s
+        while time.monotonic() < end and self.store.live_version(product_id) is None and self._building(product_id):
+            await asyncio.sleep(2.0)
 
     @staticmethod
     def _answer(d: dict[str, Any], status: str, version: str | None, summary: str | None) -> dict[str, Any]:
@@ -374,7 +440,7 @@ class FrontDoor:
                              answered_at=time.time())
 
     # ------------------------------------------------------------------ used by the relay
-    async def call_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+    async def call_tool(self, name: str, args: dict[str, Any], deadline_s: float | None = None) -> dict[str, Any]:
         """Run one of the four contract tools without HTTP (the relay hands us calls as items)."""
         if name == "describe":
             return self._describe()
@@ -387,8 +453,15 @@ class FrontDoor:
         if name == "deliver":
             return await self.deliver({"product_id": args["product_id"], "request_id": args["request_id"],
                                        "kind": args.get("kind"), "virtual_now": args.get("virtual_now"),
-                                       "payload": args.get("payload") or {}})
+                                       "payload": args.get("payload") or {}}, deadline_s=deadline_s)
         raise ValueError(f"unknown tool {name}")
+
+    def product_for_run(self, run_id: str) -> str | None:
+        """The product a run's first order created (relay webhook items carry the run id)."""
+        with self.store._lock:
+            r = self.store._db.execute("SELECT product_id FROM orders WHERE run_id=? ORDER BY created_at LIMIT 1",
+                                       (run_id,)).fetchone()
+        return r["product_id"] if r else None
 
     def only_live_product(self) -> str | None:
         """If exactly one product has a live version, its id (for relay webhooks that do not name one)."""
@@ -419,3 +492,20 @@ def _product_id_for(client_name: str, order_id: str) -> str:
     import re
     slug = re.sub(r"[^a-z0-9]+", "-", client_name.lower()).strip("-")[:40] or "product"
     return f"{slug}-{order_id[-8:]}"
+
+
+def _still_open(world: dict[str, Any]) -> bool:
+    """A run's world can be used until expires_at. No expiry given: treat it as open."""
+    from datetime import datetime, timezone
+    exp = world.get("expires_at")
+    if not world.get("mcp_url"):
+        return False
+    if not exp:
+        return True
+    try:
+        t = datetime.fromisoformat(str(exp).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return t > datetime.now(timezone.utc)

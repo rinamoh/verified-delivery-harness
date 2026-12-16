@@ -1,0 +1,254 @@
+"""Discovery (brief item 2, Final 3 "Discovery and molds"): find out what the client's people know.
+
+Plain words: before building, the harness reads the brief and interviews the client's people,
+the way a forward-deployed engineer would. Sim Hours grades discovery (15% of a run) on whether
+we asked the right people the right, specific questions.
+
+Steps:
+  1. view                 -> the brief, the people (id, display_name, role, suggested_questions), clock, phase
+  2. policy pages         -> policy_list / policy_read on the practice copy, when the world has them
+  3. round 1 questions    -> each person's suggested_questions, plus our topic questions matched to their role
+  4. round 2 questions    -> a model reads round 1 and asks follow-ups only where an answer left a gap
+                             (a number, a limit, a channel, an exception, what to do when facts are missing)
+Every question and answer is written to conversations/<order_id>.jsonl as it happens.
+Limits from the contract: 500 characters per question, 60 questions per order. We keep 15 in reserve
+for the change order.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import llm
+from .records import Records
+from .world import WorldClient, WorldError
+
+QUESTION_MAX_CHARS = 500
+QUESTIONS_PER_ORDER = 60
+RESERVE_FOR_CHANGE = 15
+ROUND1_PER_PERSON = 6
+
+# Topic questions by the kind of role a person has. Specific on purpose: "vague questions get vague answers".
+TOPIC_QUESTIONS: dict[str, list[str]] = {
+    "operations": [
+        "How do you measure success for this software, and what target number would make you call it a success?",
+        "Which kinds of requests must always go to a person on your team instead of being handled automatically? "
+        "Please list every case.",
+        "When a customer's message is missing information we need, what should the software do?",
+    ],
+    "finance": [
+        "What is the exact money amount above which a refund or credit needs approval, and is that amount itself "
+        "included or excluded? Which chat channel do approvals go to?",
+        "Which fees or deductions apply to a refund (shipping, labels, restocking), and when are they waived?",
+        "Is there a cap on how much can be refunded or credited for an order or item? How do earlier refunds count?",
+        "Where do refunds go (original payment method, store credit), and are amounts with or without tax?",
+    ],
+    "support": [
+        "Please walk me through each return or refund rule in order, with the exact time windows and how days are "
+        "counted (is the delivery day day 0 or day 1?).",
+        "What happens with final-sale items, defective items, gifts, incomplete returns and items from kits?",
+        "How should replies to customers be written: length, tone, what they must mention, and how to sign them?",
+        "What should happen when a customer gives no order number and their email does not match an order?",
+    ],
+    "it": [
+        "Which systems and tools should the software use, and are there test-mode or safety rules for them?",
+        "What errors or outages happen in your systems, and how should the software retry or wait?",
+        "How do approval decisions reach the software, and can the same decision arrive more than once?",
+    ],
+    "kitchen": [
+        "What are the cut-off times and schedules the software must respect, and what happens after a cut-off?",
+        "Which scheduled reports or jobs must the software produce, when, and in what format?",
+    ],
+    "general": [
+        "What should this software do for you, and what must it never do?",
+        "Which decisions are yours to make, and which numbers or limits apply to them?",
+    ],
+}
+
+ROLE_WORDS = {
+    "operations": ("operation", "head", "owner", "ceo", "manager", "director"),
+    "finance": ("finance", "account", "billing", "payment", "controller", "cfo"),
+    "support": ("support", "customer", "service", "agent", "help"),
+    "it": ("it", "tech", "engineer", "system", "developer", "platform"),
+    "kitchen": ("kitchen", "chef", "packing", "warehouse", "fulfil", "logistics"),
+}
+
+
+@dataclass
+class Discovery:
+    order_id: str
+    product_id: str
+    brief: dict[str, Any]
+    people: list[dict[str, Any]]
+    policies: list[dict[str, Any]] = field(default_factory=list)
+    conversation: list[dict[str, Any]] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    request_text: str = ""   # what the client asked for in submit_order: the first source of every mold
+    client_name: str = ""
+
+    def to_json(self) -> dict[str, Any]:
+        return {"order_id": self.order_id, "product_id": self.product_id, "client_name": self.client_name,
+                "request_text": self.request_text, "brief": self.brief, "people": self.people,
+                "policies": self.policies, "conversation": self.conversation, "tools": self.tools}
+
+
+def role_kinds(role: str) -> list[str]:
+    r = f" {role.lower()} "
+    kinds = [k for k, words in ROLE_WORDS.items() if any(f" {w}" in r or f"{w} " in r for w in words)]
+    return kinds or ["general"]
+
+
+def fit(question: str) -> str:
+    q = " ".join(question.split())
+    return q if len(q) <= QUESTION_MAX_CHARS else q[: QUESTION_MAX_CHARS - 1] + "?"
+
+
+class Interviewer:
+    def __init__(self, world: WorldClient, records: Records, order_id: str, product_id: str,
+                 budget: int = QUESTIONS_PER_ORDER - RESERVE_FOR_CHANGE, use_model: bool = True):
+        self.world = world
+        self.records = records
+        self.order_id = order_id
+        self.product_id = product_id
+        self.budget = budget
+        self.use_model = use_model
+        self.asked: set[str] = set()
+        self.conversation: list[dict[str, Any]] = []
+
+    async def ask(self, person_id: str, question: str) -> str | None:
+        q = fit(question)
+        key = f"{person_id}|{q.lower()}"
+        if key in self.asked or len(self.conversation) >= self.budget:
+            return None
+        self.asked.add(key)
+        t = time.time()
+        try:
+            res = await self.world.call("ask_person", {"persona_id": person_id, "question": q})
+        except WorldError as e:
+            res = {"error": str(e)[:300]}
+        answer = res.get("answer") if isinstance(res, dict) and "answer" in res else res
+        answer_text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
+        entry = {"persona_id": person_id, "question": q, "answer": answer_text}
+        self.conversation.append(entry)
+        self.records.question(order_id=self.order_id, product_id=self.product_id, persona_id=person_id,
+                              question=q, answer=answer_text, asked_at=t, number=len(self.conversation))
+        return answer_text
+
+
+async def discover(world: WorldClient, records: Records, order: dict[str, Any], use_model: bool = True) -> Discovery:
+    view = await world.call("view") or {}
+    if not isinstance(view, dict):
+        view = {"brief": view}
+    people = _people(view)
+    d = Discovery(order_id=order["order_id"], product_id=order["product_id"], brief=view, people=people,
+                  request_text=str(order.get("request_text") or ""), client_name=str(order.get("client_name") or ""))
+
+    try:
+        listed = await world._rpc("tools/list", {})
+        d.tools = sorted(t["name"] for t in (listed or {}).get("tools", []))
+    except WorldError:
+        pass
+    if "policy_list" in d.tools:
+        d.policies = await _read_policies(world)
+
+    iv = Interviewer(world, records, d.order_id, d.product_id, use_model=use_model)
+    # Round 1: suggested questions first (Sim Hours wrote them for a reason), then our topic questions.
+    for p in people:
+        pid = p.get("id") or p.get("persona_id")
+        if not pid:
+            continue
+        qs = list(p.get("suggested_questions") or [])
+        for kind in role_kinds(str(p.get("role", ""))):
+            qs += TOPIC_QUESTIONS[kind]
+        for q in qs[:ROUND1_PER_PERSON]:
+            await iv.ask(pid, q)
+
+    # Round 2: follow-ups where an answer left a gap.
+    if use_model and iv.conversation:
+        for pid, q in await _follow_ups(view, d.policies, iv.conversation, people):
+            await iv.ask(pid, q)
+
+    d.conversation = iv.conversation
+    return d
+
+
+def _people(view: dict[str, Any]) -> list[dict[str, Any]]:
+    """The people list, wherever view puts it. Sim Hours nests it: view -> data -> personas (and the saved
+    file wraps that once more in "brief"). We look at the top, in "data", in "brief" and in "brief.data"."""
+    places: list[dict[str, Any]] = []
+    todo: list[Any] = [view]
+    while todo and len(places) < 12:
+        src = todo.pop(0)
+        if not isinstance(src, dict):
+            continue
+        places.append(src)
+        for key in ("data", "brief", "scenario", "world"):
+            if isinstance(src.get(key), dict):
+                todo.append(src[key])
+    for src in places:
+        for key in ("people", "personas", "persons"):
+            items = src.get(key)
+            if isinstance(items, list) and items:
+                out = []
+                for p in items:
+                    if isinstance(p, dict):
+                        pid = p.get("id") or p.get("persona_id")
+                        if pid:
+                            out.append({**p, "id": pid})
+                if out:
+                    return out
+    return []
+
+
+async def _read_policies(world: WorldClient) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        listed = await world.call("policy_list")
+    except WorldError:
+        return out
+    items = listed.get("policies") if isinstance(listed, dict) else listed
+    for item in items or []:
+        if isinstance(item, dict):
+            pid = item.get("id") or item.get("policy_id") or item.get("slug") or item.get("name")
+        else:
+            pid = item
+        if not pid:
+            continue
+        for arg in ("policy_id", "id", "slug"):
+            try:
+                page = await world.call("policy_read", {arg: pid})
+                out.append({"id": pid, "page": page})
+                break
+            except WorldError:
+                continue
+    return out
+
+
+async def _follow_ups(view: dict[str, Any], policies: list[dict[str, Any]], conversation: list[dict[str, Any]],
+                      people: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    ids = [p.get("id") for p in people if p.get("id")]
+    prompt = (
+        "You are a forward-deployed engineer interviewing a client's staff before building software for them.\n"
+        "Here is the client's brief, their policy pages, and the interview so far. Find the GAPS: any rule whose "
+        "number, limit, time window, channel, exception, owner or 'what to do when information is missing' is "
+        "still unclear or contradictory. For each gap, write ONE short, specific question to the person most "
+        "likely to know. At most 12 questions. Do not re-ask what is already answered.\n"
+        f"People (use these ids exactly): {json.dumps([{k: p.get(k) for k in ('id', 'display_name', 'role')} for p in people])}\n"
+        'Answer only JSON: {"questions": [{"persona_id": "...", "question": "..."}]}\n\n'
+        f"BRIEF:\n{json.dumps(view.get('brief', view), ensure_ascii=False)[:6000]}\n\n"
+        f"POLICIES:\n{json.dumps(policies, ensure_ascii=False)[:6000]}\n\n"
+        f"INTERVIEW SO FAR:\n{json.dumps(conversation, ensure_ascii=False)[:12000]}"
+    )
+    try:
+        reply = await llm.chat("discovery", [{"role": "user", "content": prompt}], json_mode=True)
+        data = llm.parse_json(reply.text)
+    except llm.LLMError:
+        return []
+    out = []
+    for q in (data.get("questions") if isinstance(data, dict) else None) or []:
+        if isinstance(q, dict) and q.get("persona_id") in ids and q.get("question"):
+            out.append((q["persona_id"], str(q["question"])))
+    return out[:12]

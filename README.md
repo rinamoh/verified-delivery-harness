@@ -13,6 +13,8 @@ It implements **Factory contract v1** from the Week 2 brief.
 > examiner's checks and the gate are next. An order currently stops after
 > reading the world brief (`view`), with a clear "failed" note in `order_status`.
 
+Read next: [DESIGN.md](DESIGN.md) (why it is built this way), [CLAIMS.md](CLAIMS.md) (what we claim and the evidence), [docs/JOURNAL.md](docs/JOURNAL.md) (every step, problem and fix).
+
 ## Start it
 
 ```bash

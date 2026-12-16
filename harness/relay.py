@@ -128,9 +128,12 @@ class Relay:
                 if tool not in TOOLS:
                     self._write("unknown.jsonl", {"at": time.time(), "reason": "unknown call", "item": item})
                     return None, f"unknown tool {tool!r}"
-                out = await self.door.call_tool(tool, args)
+                left = _allowed_seconds(item)
+                out = await self.door.call_tool(tool, args, deadline_s=left)
             elif kind == "webhook":
                 product_id, event = _webhook_parts(item)
+                if product_id is None and item.get("run_id"):
+                    product_id = self.door.product_for_run(str(item["run_id"]))
                 if product_id is None:
                     product_id = self.door.only_live_product()
                 if product_id is None:
@@ -171,7 +174,7 @@ def _unwrap_item(res: Any) -> dict[str, Any] | None:
 
 
 def _payload(item: dict[str, Any]) -> Any:
-    for k in ("input", "payload", "body", "request", "params"):
+    for k in ("args", "input", "payload", "body", "request", "params"):
         if k in item:
             v = item[k]
             if isinstance(v, str):
@@ -224,6 +227,21 @@ def _code(error: str) -> str:
     if "product" in e:
         return "unknown_product"
     return "handler_error"
+
+
+def _allowed_seconds(item: dict[str, Any]) -> float | None:
+    """How long Sim Hours gives this item: deadline minus sent time, both from Sim Hours' own clock,
+    so a laptop clock that is a little off does not shrink or stretch the budget."""
+    from datetime import datetime
+    dl, sent = item.get("deadline_ms"), item.get("sent_wall_ms")
+    if sent is None and item.get("sent_at"):
+        try:
+            sent = datetime.fromisoformat(str(item["sent_at"]).replace("Z", "+00:00")).timestamp() * 1000
+        except ValueError:
+            sent = None
+    if isinstance(dl, (int, float)) and isinstance(sent, (int, float)) and dl > sent:
+        return max(5.0, (dl - sent) / 1000)
+    return None
 
 
 def _is_deferred(out: Any) -> bool:

@@ -13,21 +13,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import logging
 
 import uvicorn
 
 from . import config
+
+config.load_dotenv()  # before the model roles are read, so VDH_MODEL_* in .env take effect
 from .frontdoor import FrontDoor
 from .orders import OrderPipeline
 from .records import Records
+from .llm import ROLES
 from .relay import Relay
 from .traffic import Traffic
 from .store import Store
 
 # What describe reports. Update these when the stage loop's routing is configured.
-HARNESSES: list[str] = []
-MODELS: list[str] = []
+HARNESSES: list[str] = ["vdh-stage-loop"]
+MODELS: list[str] = sorted(set(m for m in ROLES.values()))
 
 
 def build_app():
@@ -35,7 +39,9 @@ def build_app():
     store = Store(settings.db_path)
     records = Records(settings.records_dir)
     traffic = Traffic(store)
-    pipeline = OrderPipeline(store, records, traffic, settings.workdir)
+    pipeline = OrderPipeline(store, records, traffic, settings.workdir,
+                             relay=bool(settings.relay_url and settings.relay_key),
+                             public_url=os.environ.get("VDH_PUBLIC_URL", ""))
     door = FrontDoor(settings, store, records, traffic, pipeline, harnesses=HARNESSES, models=MODELS)
     return settings, door
 
@@ -48,6 +54,8 @@ async def serve() -> None:
                          "or SIMHOURS_ENDPOINT_SECRET (HTTPS), from My agents -> Endpoints in Sim Hours.")
     server = uvicorn.Server(uvicorn.Config(door.asgi_app(), host="0.0.0.0", port=settings.port, log_level="info"))
     tasks = [asyncio.create_task(server.serve())]
+    for line in await door.resume():  # after Ctrl+C or a crash: finish what an open run is waiting for
+        logging.getLogger("vdh").info("resume: %s", line)
     if use_relay:
         logging.getLogger("vdh.relay").info("relay on: %s", settings.relay_url)
         tasks.append(asyncio.create_task(Relay(settings.relay_url, settings.relay_key, door).run()))

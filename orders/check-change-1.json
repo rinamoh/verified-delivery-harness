@@ -1,0 +1,19 @@
+{
+  "order_id": "check-change-1",
+  "run_id": "01a27dae-bef0-71fd-aae1-4350c6e5d3c3",
+  "kind": "change",
+  "product_id": "contract-check-shop--order-1",
+  "client_name": "Contract check shop",
+  "request_text": "From now on, post every refund in #approvals too.",
+  "world": {
+    "mcp_url": "https://simhours.10academy.org/api/mcp",
+    "app_token": "<hidden>",
+    "expires_at": "2026-12-16T09:08:53+00:00",
+    "inbound_url": "https://simhours.10academy.org/api/hooks/runs/01a27dae-bef0-71fd-aae1-4350c6e5d3c3",
+    "factory_token": "<hidden>",
+    "inbound_secret": "<hidden>",
+    "webhook_secret": "<hidden>"
+  },
+  "virtual_now": "2026-01-05T09:02:30Z",
+  "model_gateway": null
+}

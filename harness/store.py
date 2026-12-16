@@ -122,6 +122,17 @@ class Store:
             r = self._db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
         return _order_row(r) if r else None
 
+    def all_orders(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._db.execute("SELECT * FROM orders ORDER BY created_at").fetchall()
+        return [_order_row(r) for r in rows]
+
+    def version_sha(self, product_id: str, version: str) -> str | None:
+        with self._lock:
+            r = self._db.execute("SELECT commit_sha FROM versions WHERE product_id=? AND version=?",
+                                 (product_id, version)).fetchone()
+        return r["commit_sha"] if r else None
+
     def set_order_state(self, order_id: str, state: str, stage: str | None = None, note: str | None = None,
                         release: dict[str, Any] | None = None) -> None:
         with self._lock:
