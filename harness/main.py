@@ -54,11 +54,17 @@ async def serve() -> None:
                          "or SIMHOURS_ENDPOINT_SECRET (HTTPS), from My agents -> Endpoints in Sim Hours.")
     server = uvicorn.Server(uvicorn.Config(door.asgi_app(), host="0.0.0.0", port=settings.port, log_level="info"))
     tasks = [asyncio.create_task(server.serve())]
-    for line in await door.resume():  # after Ctrl+C or a crash: finish what an open run is waiting for
-        logging.getLogger("vdh").info("resume: %s", line)
-    if use_relay:
+    if use_relay:  # first: Sim Hours' health checks (5 s) must be answered from the first second
         logging.getLogger("vdh.relay").info("relay on: %s", settings.relay_url)
         tasks.append(asyncio.create_task(Relay(settings.relay_url, settings.relay_key, door).run()))
+
+    async def resume() -> None:
+        # In the background: restarting earlier apps takes seconds each, and before 16 Dec it ran before the
+        # relay started, so "Check health" and "Check contract" timed out right after a restart.
+        for line in await door.resume():
+            logging.getLogger("vdh").info("resume: %s", line)
+
+    tasks.append(asyncio.create_task(resume()))
     await asyncio.gather(*tasks)
 
 

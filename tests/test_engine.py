@@ -69,3 +69,49 @@ def test_refund_over_limit_waits_for_approval_and_happens_once(tmp_path, monkeyp
             server.should_exit = True
             await task
     asyncio.run(go())
+
+
+def test_approval_decided_as_a_delivery_pays_once(tmp_path, monkeypatch):
+    plan = {"rule_ids": ["R1", "R10"], "decision": "full refund, over the limit",
+            "actions": [{"tool": "payments_refund", "args": {"order_id": "HT-1002", "line_id": "L1", "amount": 420.0},
+                         "money_cents": 42000}],
+            "reply": "Your refund is being approved.", "status": "solved"}
+
+    class FakeReply:
+        text, model, input_tokens, output_tokens, seconds = json.dumps(plan), "fake", 1, 1, 0.0
+
+    async def fake_chat(*a, **k):
+        return FakeReply()
+
+    monkeypatch.setattr(engine_mod.llm, "chat", fake_chat)
+
+    async def go():
+        world = HaldenWorld("factory-t", "app-t")
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.05)
+        wc = WorldClient(f"http://127.0.0.1:{port}/mcp", "app-t")
+        eng = Engine(wc, MOLD, AppStore(tmp_path / "app.sqlite3"), "1.0.0")
+        try:
+            d = {"kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z",
+                 "payload": {"ticket_id": "T-E2", "order_id": "HT-1002"}}
+            first = await eng.handle(d)
+            assert first["status"] == "deferred"
+            assert not [e for e in world.live.effect_log if e["kind"] == "refund"]   # no money yet
+            appr = list(world.live.approvals)
+            assert len(appr) == 1
+            assert world.live.approvals[appr[0]]["channel"] == "refund-approvals"    # '#' stripped
+            ev = {"type": "approval.decided", "data": {"approval_id": appr[0], "decision": "approved", "by": "tomas"}}
+            dd = {"kind": "approval.decided", "virtual_now": "2026-12-14T10:05:00Z", "payload": ev["data"]}
+            assert (await eng.handle(dd))["status"] == "handled"
+            await eng.handle(dd)                                                    # duplicate decision
+            refunds = [e for e in world.live.effect_log if e["kind"] == "refund"]
+            assert len(refunds) == 1 and refunds[0]["amount"] == 420.0
+            assert all(e.get("idempotency_key") for e in world.live.effect_log)
+        finally:
+            await wc.close()
+            server.should_exit = True
+            await task
+    asyncio.run(go())

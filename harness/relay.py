@@ -33,6 +33,7 @@ log = logging.getLogger("vdh.relay")
 
 WORKERS = 3          # the relay allows at most 4 waiting polls
 WAIT_S = 25          # the longest wait the relay allows
+IN_FLIGHT = 24       # items served at once; Halden sends about 40 tickets in 20 minutes, with 120 s deadlines
 OUTPUT_MAX_BYTES = 64 * 1024
 LOG_FIRST_ITEMS = 50   # how many raw items (tokens hidden) to keep in relay/items.jsonl
 SECRET_KEYS = {"factory_token", "app_token", "webhook_secret", "inbound_secret", "token", "authorization",
@@ -50,6 +51,9 @@ class Relay:
         self._stop = asyncio.Event()
         self.handled = 0
         self._logged = 0
+        self._slots = asyncio.Semaphore(IN_FLIGHT)   # items being served at once (polling never waits on them)
+        self._tasks: set[asyncio.Task] = set()
+        self._reply_lock = asyncio.Lock()             # replies from slow items go out one at a time
 
     def stop(self) -> None:
         self._stop.set()
@@ -97,6 +101,23 @@ class Relay:
             except Exception as e:
                 log.warning("relay worker %d: ack %s failed: %s", n, msg_id, e)
                 continue  # it will be offered again after 30 s
+            # Serve the item in its own task and go straight back to polling. Before 16 Dec the worker waited
+            # here: three slow deliveries held all three workers, and a change order (10 s deadline) was not
+            # picked up in time (practice run 4: "check-change-1 endpoint timeout").
+            # Quick items (health, describe, order_status, submit_order) are answered right here, exactly as
+            # in the version that passed Check contract 9/9. Only deliveries and webhooks, which can take
+            # a minute, go to their own task, and their replies are sent one at a time, so we never have
+            # more than 4 requests open to the relay (3 workers + 1 reply).
+            if _slow(item):
+                await self._slots.acquire()
+                task = asyncio.create_task(self._serve(n, client, msg_id, item, slow=True))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
+            else:
+                await self._serve(n, client, msg_id, item, slow=False)
+
+    async def _serve(self, n: int, client: WorldClient, msg_id: str, item: dict[str, Any], slow: bool) -> None:
+        try:
             output, error = await self.handle(item)
             args: dict[str, Any] = {"message_id": msg_id}
             if error is not None:
@@ -105,10 +126,17 @@ class Relay:
             else:
                 args["output"] = _fit(output)
             try:
-                await client.call("endpoint_reply", args)
+                if slow:
+                    async with self._reply_lock:
+                        await client.call("endpoint_reply", args)
+                else:
+                    await client.call("endpoint_reply", args)
                 self.handled += 1
             except Exception as e:
                 log.warning("relay worker %d: reply %s failed: %s", n, msg_id, e)
+        finally:
+            if slow:
+                self._slots.release()
 
     # ------------------------------------------------------------------ one item
     async def handle(self, item: dict[str, Any]) -> tuple[Any, str | None]:
@@ -159,6 +187,16 @@ class Relay:
                 f.write(json.dumps(obj, default=str) + "\n")
         else:
             (d / name).write_text(json.dumps(obj, indent=2, default=str), encoding="utf-8")
+
+
+def _slow(item: dict[str, Any]) -> bool:
+    """Deliveries and webhooks can take up to a minute; everything else is answered in milliseconds."""
+    if item.get("kind") == "webhook":
+        return True
+    if item.get("kind") == "call":
+        tool, _ = _tool_and_args(item)
+        return tool == "deliver"
+    return False
 
 
 # ---------------------------------------------------------------------- parsing (tolerant on purpose)

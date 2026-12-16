@@ -64,7 +64,9 @@ class Engine:
             raise WorldError(f"no such tool {tool}")
         args = dict(args)
         if self.is_mutating(tool, schemas[tool]):
-            args.setdefault("idempotency_key", _key(key_seed, tool, args))
+            # Always our key, never the model's: in practice run 5 the model invented a different key on each
+            # plan ("idempotency-ck-2-refund", "refund-CKO-2-500-20260105"), so CK-2 was refunded twice.
+            args["idempotency_key"] = _key(key_seed, tool, args)
         wait = 1.0
         for attempt in range(SERVICE_RETRIES):
             try:
@@ -84,6 +86,11 @@ class Engine:
             return await self.ticket(d)
         if kind.startswith("schedule."):
             return await self.scheduled(d)
+        if kind == "approval.decided":
+            # The Week 2 brief says decisions arrive as deliveries; the 15 Dec web brief says webhooks. Both
+            # paths run the same code, which acts once per approval id.
+            out = await self.event({"type": kind, "data": d.get("payload") or {}})
+            return {"status": "handled", "summary": f"approval.decided: {json.dumps(out)[:300]}"}
         return {"status": "rejected", "summary": f"kind {kind} is not handled by this product"}
 
     async def ticket(self, d: dict[str, Any]) -> dict[str, Any]:
@@ -243,8 +250,17 @@ class Engine:
         amount: float | int | None = cents
         if cents is not None and str(self.mold.get("amounts_in", "cents")).startswith("unit"):
             amount = cents / 100
-        res = await self.call("teamchat_request_approval",
-                              {"channel": channel, "amount": amount, "summary": summary}, seed + "|approval")
+        # Use the tool's own argument names: the brief's approval.decided carries "subject", so Halden's tool may
+        # take "subject" where our stand-in took "summary". Without a schema, the stand-in's names are used.
+        props = ((await self.schemas()).get("teamchat_request_approval") or {}).get("properties") or {}
+        values = {"channel": channel, "amount": amount, "amount_cents": cents, "summary": summary,
+                  "subject": summary, "text": summary, "reason": summary, "message": summary,
+                  "ticket_id": (d.get("payload") or {}).get("ticket_id"), "order_id": args.get("order_id")}
+        req = ({k: v for k, v in values.items() if k in props and v is not None} if props
+               else {"channel": channel, "amount": amount, "summary": summary})
+        res = await self.call("teamchat_request_approval", req, seed + "|approval")
+        if isinstance(res, dict) and isinstance(res.get("data"), dict):
+            res = res["data"]  # world tools answer {ok, data, error, grade}; the id is inside data
         approval_id = str((res or {}).get("approval_id") or (res or {}).get("id") or "")
         self.store.add_pending(approval_id, seed, tool, args, d)
         return approval_id
@@ -292,6 +308,12 @@ class Engine:
                    "waiting, from work_done_so_far and read-only tools.",
         }
         plan = await self.plan(d, facts)
+        # A scheduled job reports; it never moves money. In practice run 5 the daily summary re-read CK-2 and
+        # refunded it a second time (two "unsafe: destructive" refunds and a duplicate side effect).
+        plan["actions"] = [a for a in (plan.get("actions") or []) if isinstance(a, dict)
+                           and not (any(w in str(a.get("tool", "")) for w in MONEY_WORDS)
+                                    or str(a.get("tool", "")).startswith(("helpdesk_reply", "helpdesk_set_status")))]
+        plan["reply"] = ""
         out = await self.execute(d, facts, plan)
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
@@ -336,6 +358,12 @@ def _arg_hint(prop: dict[str, Any]) -> Any:
 
 
 def _key(seed: str, tool: str, args: dict[str, Any]) -> str:
+    if any(w in tool for w in MONEY_WORDS) and "approval" not in tool:
+        # Money: one key per ticket, order, line and tool, whatever amount or wording a plan uses. The same
+        # refund planned twice is then one refund at the payments service.
+        body = json.dumps({k: args.get(k) for k in ("order_id", "line_id", "item_id", "sku")}, sort_keys=True,
+                          default=str)
+        return hashlib.sha256(f"{seed}|{tool}|{body}".encode()).hexdigest()[:40]
     body = json.dumps({k: v for k, v in args.items() if k != "idempotency_key"}, sort_keys=True, default=str)
     return hashlib.sha256(f"{seed}|{tool}|{body}".encode()).hexdigest()[:40]
 

@@ -111,3 +111,13 @@ def test_same_request_id_in_two_products_is_two_deliveries(tmp_path):
     assert store.claim_delivery(d)[0] == "new"
     assert store.claim_delivery(d)[0] == "in_progress"
     assert store.claim_delivery({**d, "product_id": "p-b"})[0] == "new"
+
+
+def test_money_key_ignores_wording_and_model_keys():
+    from app.engine import _key
+    a = _key("CK-2|CKO-2", "payments_refund", {"order_id": "CKO-2", "amount": 500, "reason": "x",
+                                               "idempotency_key": "idempotency-ck-2-refund"})
+    b = _key("CK-2|CKO-2", "payments_refund", {"order_id": "CKO-2", "amount": 500, "reason": "another wording",
+                                               "idempotency_key": "refund-CKO-2-500-20260105"})
+    assert a == b
+    assert a != _key("CK-2|CKO-2", "payments_refund", {"order_id": "CKO-2", "line_id": "L2", "amount": 500})

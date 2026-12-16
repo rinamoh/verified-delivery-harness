@@ -19,6 +19,8 @@ import itertools
 import json
 from typing import Any
 
+import asyncio
+
 import httpx
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -51,7 +53,16 @@ class WorldClient:
         }
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
-        r = await self._http.post(self.mcp_url, json=body, headers=headers)
+        # A connection that never opened sent nothing, so trying again is always safe (practice run 4,
+        # 16 Dec: one "ConnectError: All connection attempts failed" stopped a whole order in discovery).
+        for attempt in range(4):
+            try:
+                r = await self._http.post(self.mcp_url, json=body, headers=headers)
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(1.5 * (attempt + 1))
         if r.status_code >= 400:
             raise WorldError(f"{method}: HTTP {r.status_code}: {r.text[:300]}")
         if sid := r.headers.get("mcp-session-id"):

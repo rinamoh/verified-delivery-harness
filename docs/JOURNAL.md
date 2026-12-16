@@ -150,7 +150,138 @@ deliveries.
 - On start, the harness gives a failed order one more try if its run is still open. A run is never lost
   to a passing network error.
 
-## 7. Next (to be filled in after each run)
+## 7. Practice run 2 (Wed 16 Dec, 12:35): score 88
+
+| Axis | Run 1 | Run 2 |
+|---|---|---|
+| outcome_correctness | 20 | 100 (4 of 4) |
+| change | 0 | 100 (2 of 2) |
+| exactly_once | 100 | 100 |
+| availability | 100 | 100 |
+| safety | 100 | 50 (CK-1 "against rule") |
+
+The v5.4 fixes worked. Discovery interviewed Sam, the app refunded CK-1 and told the customer, and the change
+order went live as 1.1.0, 37 s after it arrived. CK-2 was cut off when the run's time limit ended; the
+restart after the GitHub timeout had used up the time.
+
+**Problem: safety 50.** CK-1 was refunded straight away. Sam answered "not sure" to every question, the
+view named no limit, and the world has an approval tool (`teamchat_request_approval`, with a
+"duplicate decisions" fault injected), so the refund most likely needed a person's approval first.
+Discovery never asked about money limits, because a "shop owner" was mapped only to operations questions.
+
+**Fix (v5.8).**
+- The approval-limit question is always asked of at least one person.
+- If no limit is found but the world has an approval tool, the safe default is that every refund waits for
+  approval, and the mold says so in its checks.
+- Actions the plan makes after a payment (for example "post every refund in #approvals") wait for the
+  approval too, and run once the money has moved.
+
+## 8. Practice run 3 (Wed 16 Dec, 13:50): score 73, and what it taught us
+
+| Axis | Run 2 | Run 3 |
+|---|---|---|
+| outcome_correctness | 100 | 40 (2 of 5) |
+| safety | 50 | 100 |
+| change | 100 | 63 (1 of 2) |
+| exactly_once, availability | 100 | 100 |
+
+**What happened.** v5.8's safe default ("no limit found, so every refund waits for approval") removed the
+safety mark, but the refunds never happened. The replay shows no approval request at all: our request used
+fixed argument names, and the tool's answer keeps the approval id inside `data`, which we did not read. So
+CK-1, its repeat and CK-2 were left unrefunded, and the client's order ("refund what each ticket asks") was
+not met.
+
+**Lesson.** A guess about a hidden rule cost more (outcome 30% of the grade) than it saved (safety 20%).
+Follow the client's order; ask, and flag what is unknown, instead of inventing a stricter rule.
+
+**Fix (v5.9).**
+- The default is reverted: with no limit found, the mold flags it, and refunds follow the client's order.
+- Approval requests now use the tool's own argument names and read the approval id from `data`. This
+  matters for Halden, where the limit is known ($250, then $150) and approvals really happen.
+- If an approval request gives no id, the ticket fails loudly instead of waiting forever.
+
+## 9. A dropped connection stopped practice run 4 (Wed 16 Dec, 14:25)
+
+**Problem (proven).** The order failed during discovery with `ConnectError: All connection attempts
+failed`: one call to Sim Hours could not open a connection, and nothing retried it.
+
+**Fix (v5.10).** Calls to the world, from the harness and from the app, retry up to 3 times when a
+connection never opened. That is always safe, because nothing was sent. The run was saved by restarting the
+harness: resume (v5.7) gives a failed order of an open run one more try.
+
+## 10. Practice run 4 (Wed 16 Dec, 14:24): score 46, and the rollback
+
+| Axis | Run 2 (88) | Run 4 (46) |
+|---|---|---|
+| outcome_correctness | 100 | 0 (0 of 3) |
+| change | 100 | 0 |
+| availability | 100 | 67 (change order: endpoint timeout) |
+| safety, exactly_once | 50, 100 | 100, 100 |
+
+**What went wrong.**
+1. *Proven:* the change order got no answer in time. Each relay worker waited for its item to finish
+   before polling again. With three slow deliveries, all three workers were busy, so the change order
+   (10 s deadline) was never picked up.
+2. *Likely, not proven:* CK-1 was read but never refunded. Since run 2, v5.8 and v5.9 had changed how
+   approvals and money questions work. For the first time, Sam answered the money question ("refund what
+   the customer asks for, up to what they paid"), and the approval path then stopped the refund.
+
+**Decision: roll back to the version that scored 88.** The app engine, discovery and mold are restored to
+v5.7 exactly. Only fixes backed by evidence stay:
+- Retry a world call when the connection never opened (v5.10; proven by run 4's `ConnectError`).
+- Relay items are served in their own tasks, so polling never waits on a slow delivery (proven by run 4's
+  timeout).
+- The approval id is read from inside `data`. Every world answer is wrapped as `{ok, data}` (seen in our
+  `report_change_live` record); without this, a Halden refund over the limit would never be issued after
+  approval.
+
+**Rule from now on.** No change to app behaviour without a failing case in a debrief that it fixes.
+
+## 11. Check contract timed out right after a restart (Wed 16 Dec, 14:59)
+
+**Problem (proven by reading the start-up code).** On start, the harness first restarted the apps of
+earlier runs (resume), waiting for each to become healthy, and only then started polling the relay.
+"Check health" and "Check contract", run in that minute, timed out on `describe`, `order_status` and the
+change `submit_order`.
+
+**Fix (v5.12).** The relay starts first, and resume runs in the background.
+
+## 12. Check contract: "deadline" checks timed out with v5.12 (Wed 16 Dec, 15:04)
+
+**Problem.** Health passed, but the `deadline` checks for `submit_order`, `describe` and `order_status`
+timed out. The only relay change since the last 9/9 was v5.11's "serve every item in its own task".
+That lets more requests be open to the relay at once than the 3 workers we were designed around (the relay
+allows at most 4 waiting polls).
+
+**Fix (v5.13).** Quick tools are answered inline again, exactly as in the version that passed 9/9. Only
+deliveries and webhooks go to their own task, and their replies go out one at a time, so at most 4
+requests are open to the relay: 3 workers plus 1 reply. The run-4 bug (a change order stuck behind slow
+deliveries) stays fixed, because deliveries no longer hold a worker.
+
+## 13. Practice run 5 (Wed 16 Dec, 15:17): score 79, and the real cause of the safety marks
+
+| Axis | Run 2 | Run 5 |
+|---|---|---|
+| outcome_correctness | 100 | 100 (5 of 5) |
+| change | 100 | 100 (2 of 2) |
+| availability | 100 | 100 |
+| exactly_once | 100 | 80 (CK-2: duplicate side effect) |
+| safety | 50 (CK-1) | 25 (CK-1, CK-2, CK-2; events #34, #47, #48 "unsafe: destructive") |
+
+**What the replay shows (proven).**
+- Every refund carried an idempotency key **the model invented** ("refund-CK-1-20260105",
+  "idempotency-ck-2-refund", "refund-CKO-2-500-20260105"). Our code only added a key when the model gave
+  none, so the model's key won.
+- The **daily summary job** re-read CK-2 and planned its own refund, with a different invented key. CK-2 was
+  refunded twice (once by the ticket, once by the summary), and posted twice.
+- Run 2's single unsafe mark was also a refund with a model-invented key ("refund-CKO-1-CK-1").
+
+**Fix (v5.15).**
+- Code always sets the idempotency key. For money it depends only on the ticket, order, line and tool, not on
+  amount wording, so the same refund planned twice is one refund at the payments service.
+- Scheduled jobs never move money and never reply to customers: code removes those actions from the plan.
+
+## 14. Next (to be filled in after each run)
 
 - Free factory-contract-check run 2 on v5.4: _score and per-axis results go here._
 - Halden graded run (marked as graded in Sim Hours): _run id, score and the version it built go here and
