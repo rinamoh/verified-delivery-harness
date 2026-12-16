@@ -35,6 +35,7 @@ Pipeline = Callable[[dict[str, Any]], Awaitable[None]]
 
 # Margin kept back from the delivery deadline so our answer reaches Sim Hours in time.
 DEADLINE_MARGIN_S = 5.0
+ORDER_ACCEPTED = "accepted; working in the background"
 # The contract caps a deliver summary at 2,000 characters.
 SUMMARY_MAX_CHARS = 2000
 # Sim Hours sends product events to the release's webhook_url, which is <public base>/webhooks/<product_id>.
@@ -204,16 +205,18 @@ class FrontDoor:
             return {"accepted": False, "product_id": None, "message": "a change order needs product_id"}
         if not o.get("product_id"):
             o["product_id"] = _product_id_for(o["client_name"], o["order_id"])
+        self.records.order(o)
         is_new = self.store.add_order(o)
         if not is_new:
             existing = self.store.get_order(o["order_id"])
             assert existing is not None
-            return {"accepted": True, "product_id": existing["product_id"], "message": "order already received"}
+            # Same order_id again: exactly the same answer as the first time (Check contract: idempotent).
+            return {"accepted": True, "product_id": existing["product_id"], "message": ORDER_ACCEPTED}
         self.store.ensure_product(o["product_id"], o.get("client_name"))
         task = asyncio.create_task(self._run_pipeline(o["order_id"]))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return {"accepted": True, "product_id": o["product_id"], "message": "accepted; working in the background"}
+        return {"accepted": True, "product_id": o["product_id"], "message": ORDER_ACCEPTED}
 
     async def _run_pipeline(self, order_id: str) -> None:
         order = self.store.get_order(order_id)
@@ -226,11 +229,13 @@ class FrontDoor:
     def order_status(self, order_id: str) -> dict[str, Any]:
         o = self.store.get_order(order_id)
         if o is None:
-            return {"state": "failed", "stage": None, "note": "unknown order_id", "release": None}
+            return {"state": "failed", "note": "unknown order_id"}
         # The contract wants release as the version string (e.g. "1.0.0"), or null before the build is marked.
         rel = o["release"]
         version = rel.get("version") if isinstance(rel, dict) else rel
-        return {"state": o["state"], "stage": o["stage"], "note": o["note"], "release": version}
+        # Optional fields are left out rather than sent as null (Check contract tests the output schema).
+        out = {"state": o["state"], "stage": o["stage"], "note": o["note"], "release": version}
+        return {k: v for k, v in out.items() if v is not None}
 
     async def deliver(self, d: dict[str, Any]) -> dict[str, Any]:
         """Exactly once: claim the request_id, serve it once, and return the stored answer to every repeat."""
@@ -280,7 +285,13 @@ class FrontDoor:
 
     async def _serve(self, d: dict[str, Any]) -> tuple[dict[str, Any], str]:
         received = time.time()
-        app_answer, version = await self.traffic.forward(d["product_id"], d, timeout_s=APP_TIMEOUT_S)
+        try:
+            app_answer, version = await self.traffic.forward(d["product_id"], d, timeout_s=APP_TIMEOUT_S)
+        except LookupError as e:
+            # No live version of this product (unknown product, or nothing deployed yet). Answer instead of
+            # raising a tool error: "rejected" says honestly that nothing was done, and it is stored so a
+            # repeat of the same request_id gets the same answer.
+            app_answer, version = {"status": "rejected", "summary": f"not handled: {e}"}, None
         status = app_answer.get("status")
         if status not in ("handled", "deferred", "rejected"):
             status = "rejected"
@@ -291,8 +302,10 @@ class FrontDoor:
 
     @staticmethod
     def _answer(d: dict[str, Any], status: str, version: str | None, summary: str | None) -> dict[str, Any]:
-        return {"request_id": d["request_id"], "status": status, "served_by_version": version,
-                "summary": (summary or "")[:SUMMARY_MAX_CHARS]}
+        out = {"request_id": d["request_id"], "status": status, "summary": (summary or "")[:SUMMARY_MAX_CHARS]}
+        if version is not None:  # optional fields are left out, never null
+            out["served_by_version"] = version
+        return out
 
     def _record(self, run_id: str | None, d: dict[str, Any], result: dict[str, Any], version: str | None,
                 received: float, repeat: bool) -> None:

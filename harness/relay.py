@@ -34,6 +34,9 @@ log = logging.getLogger("vdh.relay")
 WORKERS = 3          # the relay allows at most 4 waiting polls
 WAIT_S = 25          # the longest wait the relay allows
 OUTPUT_MAX_BYTES = 64 * 1024
+LOG_FIRST_ITEMS = 50   # how many raw items (tokens hidden) to keep in relay/items.jsonl
+SECRET_KEYS = {"factory_token", "app_token", "webhook_secret", "inbound_secret", "token", "authorization",
+               "api_key", "relay_key"}
 TOOLS = ("describe", "submit_order", "order_status", "deliver")
 
 
@@ -46,6 +49,7 @@ class Relay:
         self.workers = workers
         self._stop = asyncio.Event()
         self.handled = 0
+        self._logged = 0
 
     def stop(self) -> None:
         self._stop.set()
@@ -81,6 +85,9 @@ class Relay:
             item = _unwrap_item(item)
             if not item:
                 continue
+            if self._logged < LOG_FIRST_ITEMS:  # the first items, tokens hidden, so we can see the real layout
+                self._logged += 1
+                self._write("items.jsonl", {"at": time.time(), "item": redact(item)})
             msg_id = item.get("message_id") or item.get("id")
             if not msg_id:
                 self._write("unknown.jsonl", {"at": time.time(), "reason": "no message_id", "item": item})
@@ -93,7 +100,8 @@ class Relay:
             output, error = await self.handle(item)
             args: dict[str, Any] = {"message_id": msg_id}
             if error is not None:
-                args["error"] = error
+                # The relay wants error as an object with a code (Factory contract guide).
+                args["error"] = {"code": _code(error), "message": error[:500]}
             else:
                 args["output"] = _fit(output)
             try:
@@ -195,6 +203,27 @@ def _webhook_parts(item: dict[str, Any]) -> tuple[str | None, dict[str, Any]]:
     event = p if isinstance(p, dict) and "type" in p else (p.get("event") if isinstance(p, dict) else None) or {}
     product_id = item.get("product_id") or (p.get("product_id") if isinstance(p, dict) else None)
     return product_id, event
+
+
+def redact(obj: Any) -> Any:
+    """A copy with every secret value replaced by "<hidden>" (tokens, webhook secrets)."""
+    if isinstance(obj, dict):
+        return {k: ("<hidden>" if k.lower() in SECRET_KEYS and v else redact(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact(v) for v in obj]
+    return obj
+
+
+def _code(error: str) -> str:
+    """A short machine-readable code for the relay's error object."""
+    e = error.lower()
+    if e.startswith("unknown tool"):
+        return "unknown_tool"
+    if e.startswith("unknown kind"):
+        return "unknown_kind"
+    if "product" in e:
+        return "unknown_product"
+    return "handler_error"
 
 
 def _is_deferred(out: Any) -> bool:

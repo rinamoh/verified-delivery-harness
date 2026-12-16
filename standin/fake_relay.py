@@ -1,7 +1,8 @@
 """A stand-in for the Sim Hours relay MCP server (/api/mcp/relay). TEST TOOL ONLY.
 
 Built from the web brief's description: endpoint_inbox_next (wait_s 0-25), endpoint_inbox_ack,
-endpoint_reply (message_id, output or error). Items are {message_id, kind, input}. The real field
+endpoint_reply (message_id, output object or error {"code": ...}),
+with the outputs the Factory contract guide lists ({"acked": bool}, {"status": "accepted" | "duplicate"}). Items are {message_id, kind, input}. The real field
 names inside an item are not in the brief; relay.py accepts several shapes and logs what it cannot read.
 An item that is not acked within ack_timeout_s is offered again with the same message_id.
 """
@@ -75,14 +76,15 @@ class FakeRelay:
         @m.tool(structured_output=True)
         def endpoint_inbox_ack(message_id: str) -> dict[str, Any]:
             self._check()
-            self.unacked.pop(message_id, None)
-            return {"ok": True}
+            return {"acked": self.unacked.pop(message_id, None) is not None}
 
         @m.tool(structured_output=True)
-        def endpoint_reply(message_id: str, output: Any = None, error: str | None = None) -> dict[str, Any]:
+        def endpoint_reply(message_id: str, output: dict[str, Any] | None = None,
+                           error: dict[str, Any] | None = None) -> dict[str, Any]:
             self._check()
+            dup = bool(self.replies.get(message_id))
             self.replies.setdefault(message_id, []).append({"output": output, "error": error})
-            return {"ok": True}
+            return {"status": "duplicate" if dup else "accepted"}
 
     def asgi_app(self):
         inner = self.mcp.streamable_http_app(json_response=True, stateless_http=True,

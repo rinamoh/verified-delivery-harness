@@ -40,6 +40,8 @@ def test_relay_answers_probe_health_calls_and_webhooks_once(tmp_path):
                     "order_id": "O-R1", "kind": "new_product", "client_name": "Halden Trail",
                     "request_text": "x", "world": WORLD}}})
                 assert (await fake.wait_reply(sub))["output"]["accepted"] is True
+                saved = json.loads((tmp_path / "records" / "orders" / "O-R1.json").read_text())
+                assert saved["world"]["factory_token"] == "<hidden>"
 
                 # deliver through the relay reaches the live app once, even when offered twice
                 door.store.add_order({"order_id": "O-R2", "kind": "new_product", "product_id": "p1",
@@ -65,7 +67,8 @@ def test_relay_answers_probe_health_calls_and_webhooks_once(tmp_path):
 
                 # an unknown kind gets an error and is logged for us to read
                 bad = await fake.wait_reply(fake.put("mystery", {"x": 1}))
-                assert bad["error"]
+                assert bad["error"]["code"] == "unknown_kind"
+                assert (tmp_path / "records" / "relay" / "items.jsonl").exists()
                 assert (tmp_path / "records" / "relay" / "unknown.jsonl").exists()
                 assert json.loads((tmp_path / "records" / "relay" / "tools.json").read_text())["tools"]
 

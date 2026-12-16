@@ -16,7 +16,8 @@ from pathlib import Path
 class Settings:
     # The endpoint secret ("whsec_...") Sim Hours shows when the endpoint is registered under
     # My agents -> Endpoints. Used for the Standard Webhooks signature check (signature.py).
-    endpoint_secret: str = field(default_factory=lambda: os.environ.get("SIMHOURS_ENDPOINT_SECRET", ""))
+    endpoint_secret: str = field(default_factory=lambda: os.environ.get("SIMHOURS_ENDPOINT_SECRET")
+                                                     or os.environ.get("SIMHOURS_SIGNING_SECRET", ""))
     # Relay transport (web brief): the harness connects out to Sim Hours, so no public address is needed.
     # SIMHOURS_RELAY_URL is https://<Sim Hours host>/api/mcp/relay; the key (swrelay.v1....) is shown once.
     relay_url: str = field(default_factory=lambda: os.environ.get("SIMHOURS_RELAY_URL", ""))
@@ -44,7 +45,23 @@ class Settings:
         return self.workdir / "harness.sqlite3"
 
 
+def load_dotenv(path: Path = Path(".env")) -> None:
+    """Read KEY=value lines from .env into the environment (values already set win).
+    So Sebrina can run `python -m harness.main` with no PowerShell loading line."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key, value = key.strip(), value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 def load() -> Settings:
+    load_dotenv()
     s = Settings()
     s.workdir.mkdir(parents=True, exist_ok=True)
     return s

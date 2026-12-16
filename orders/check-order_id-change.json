@@ -1,0 +1,16 @@
+{
+  "order_id": "check-order_id-change",
+  "run_id": "check-run_id",
+  "kind": "change",
+  "product_id": "check-client-name-order_id",
+  "client_name": "check-client_name",
+  "request_text": "check-request_text",
+  "world": {
+    "mcp_url": "check-mcp_url",
+    "app_token": "<hidden>",
+    "expires_at": "2026-01-05T08:00:00+00:00",
+    "factory_token": "<hidden>"
+  },
+  "virtual_now": "2026-01-05T08:00:00+00:00",
+  "model_gateway": null
+}

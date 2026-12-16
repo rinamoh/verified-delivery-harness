@@ -305,3 +305,27 @@ def test_webhook_reaches_the_app_once_and_bad_signatures_are_refused(tmp_path):
             outcomes = [json.loads(x)["outcome"] for f in lines for x in f.read_text().splitlines()]
             assert sorted(outcomes) == sorted(["forwarded", "duplicate", "duplicate", "forwarded", "rejected"])
     run(go())
+
+
+# ---------- Sim Hours Check contract (16 Dec run: 3 rules failed, fixed here) ----------
+
+def test_contract_check_rules_that_failed_on_16_dec(tmp_path):
+    """output_schema (order_status has no nulls), deliver answers with no live app (no tool error),
+    and the same order twice gives exactly the same answer."""
+    async def go():
+        async with running_frontdoor(tmp_path) as (door, c):
+            args = {"order_id": "O-CC", "kind": "new_product", "client_name": "Contract Check",
+                    "request_text": "x", "world": {**WORLD, "mcp_url": "synthetic"}, "run_id": "r"}
+            a = await c.call("submit_order", args)
+            b = await c.call("submit_order", args)
+            assert a == b
+            st = await c.call("order_status", {"order_id": "O-CC"})
+            assert None not in st.values()
+            unknown = await c.call("order_status", {"order_id": "nope"})
+            assert None not in unknown.values()
+            d = {"product_id": "no-such-product", "request_id": "cc-1", "kind": "ticket.created",
+                 "virtual_now": "2026-12-14T09:00:00Z", "payload": {"ticket_id": "T1", "order_id": "O1"}}
+            r1 = await c.call("deliver", d)
+            r2 = await c.call("deliver", d)
+            assert r1 == r2 and r1["status"] == "rejected" and None not in r1.values()
+    run(go())

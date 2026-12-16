@@ -36,6 +36,11 @@ class OrderPipeline:
 
     async def __call__(self, order: dict[str, Any]) -> None:
         oid = order["order_id"]
+        if not _real_world(order["world"].get("mcp_url", "")):
+            # During Check contract the world address is synthetic (Factory contract guide): do no background work.
+            self.store.set_order_state(oid, "queued", stage="contract_check",
+                                       note="synthetic world address; no background work")
+            return
         world = WorldClient(order["world"]["mcp_url"], order["world"]["factory_token"])
         try:
             self.store.set_order_state(oid, "discovering", stage="brief", note="reading the world brief")
@@ -48,3 +53,8 @@ class OrderPipeline:
                                        note="brief saved; discovery questions and build stages are not built yet")
         finally:
             await world.close()
+
+
+def _real_world(mcp_url: str) -> bool:
+    """A real Sim Hours world is https. Plain http is allowed only for our local stand-in."""
+    return mcp_url.startswith("https://") or mcp_url.startswith(("http://127.0.0.1", "http://localhost"))

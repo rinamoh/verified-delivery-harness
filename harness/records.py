@@ -97,6 +97,15 @@ class Records:
             "answered_at": _iso(answered_at),
         })
 
+    def order(self, order: dict[str, Any]) -> None:
+        """Exactly what Sim Hours sent in submit_order, with tokens and secrets hidden (orders/<order_id>.json)."""
+        from .relay import redact
+        d = self.root / "orders"
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f"{_safe(order.get('order_id'))}.json"
+        if not path.exists():
+            path.write_text(json.dumps(redact(order), indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+
     def question(self, *, order_id: str, product_id: str, persona_id: str, question: str, answer: str,
                  asked_at: float, number: int) -> None:
         self._append("conversations", order_id, {
