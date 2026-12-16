@@ -281,11 +281,26 @@ deliveries) stays fixed, because deliveries no longer hold a worker.
   amount wording, so the same refund planned twice is one refund at the payments service.
 - Scheduled jobs never move money and never reply to customers: code removes those actions from the plan.
 
-## 14. Next (to be filled in after each run)
+## 14. Halden graded run 1 (halden-v1, v5.15): score 55
 
-- Free factory-contract-check run 2 on v5.4: _score and per-axis results go here._
-- Halden graded run (marked as graded in Sim Hours): _run id, score and the version it built go here and
-  in the product repo's RELEASES.md._
+Run `01a27f23-a054-715d-92ce-9f074966c161`. No-app baseline 46, reference app 100.
+outcome_correctness 44 (18 of 41), safety 0 (4 unsafe), discovery 65 (11 of 17), exactly_once 100,
+availability 98 (TK-128 late), change 69 (1 of 2), consistency 100. The Exploration tags (curiosity, effort)
+were 0; the run's own lever list shows `grading.curiosity_weight_bp 0`: they are not part of the score.
+
+Each cause below has a failing line behind it (debrief replay, deliveries/, webhooks/, the product's mold.json).
+
+| # | Proven cause | Evidence | Fix in halden-v2 (v5.16) |
+|---|---|---|---|
+| 1 | Approval id not found in the world's answer; every pending refund saved under "", and the primary key kept only the first | deliveries: "approval requested ()" on TK-102, 120, 124, 125, 139; webhooks: ap_1 to ap_7 forwarded, nothing paid | id searched anywhere in the answer; without an id the refund is saved under its own key and matched by ticket, order, amount or subject; a decision id is used once |
+| 2 | The model asked for approval a second time | replay: two teamchat_request_approval calls on TK-120 and TK-124 | only code asks for approval |
+| 3 | The model posted "Refund processed" while the refund waited | replay: teamchat_post on TK-125 and TK-139, no payments_refund | a channel post goes out only when no money on the ticket is waiting |
+| 4 | The change deleted R1 and R2 ("replaces") | mold.json after the change has no R1 or R2; TK-121 and TK-122 refused outright | a change never deletes a rule; touched rules stay with a note |
+| 5 | One question about five topics got one rule back | conversation: Ivy, "final-sale, defective, gifts, incomplete, kits" -> R3 only; R4, R7, R8, R12 never heard | one topic per question; missing rule numbers asked by number |
+| 6 | Model answer not JSON; ticket failed after 184 s | deliveries: TK-128 "LLMError: model answer is not JSON", latency 184122 ms | plan asked again once, with short timeouts, inside the 120 s deadline |
+
+Not changed (guesses, not proven): store credit issued at once on late returns (TK-103, 114, 134), TK-131,
+TK-104 and TK-127 replacements, TK-137. Each waits for evidence from the next debrief.
 
 ## Lessons
 

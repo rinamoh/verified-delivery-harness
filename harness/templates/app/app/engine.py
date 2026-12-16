@@ -158,9 +158,7 @@ class Engine:
         )
         plan: dict[str, Any] = {}
         for _round in range(2):
-            reply = await llm.chat("app", [{"role": "user", "content": prompt}], json_mode=True, max_tokens=2048)
-            self.store.log_model(reply)
-            plan = llm.parse_json(reply.text)
+            plan = await self._plan_once(prompt)
             need = [n for n in (plan.get("need") or []) if isinstance(n, dict)]
             if not need:
                 break
@@ -182,6 +180,24 @@ class Engine:
                 facts, ensure_ascii=False, default=str)[:16000]
         return plan if isinstance(plan, dict) else {}
 
+    async def _plan_once(self, prompt: str) -> dict[str, Any]:
+        """One model plan. Halden run 1, TK-128: the model's answer was not JSON, the ticket failed after 184 s and
+        was late. Now a non-JSON answer is asked again once, with a short timeout, so the ticket still gets an
+        answer inside its 120 s deadline."""
+        last: Exception | None = None
+        for timeout_s, wait_s in ((30.0, 15.0), (20.0, 8.0)):
+            try:
+                reply = await llm.chat("app", [{"role": "user", "content": prompt}], json_mode=True,
+                                       max_tokens=2048, timeout_s=timeout_s, max_wait_s=wait_s)
+                self.store.log_model(reply)
+                plan = llm.parse_json(reply.text)
+                if isinstance(plan, dict):
+                    return plan
+                last = llm.LLMError("model answer is not a JSON object")
+            except llm.LLMError as e:
+                last = e
+        raise last or llm.LLMError("no plan")
+
     async def execute(self, d: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
         schemas = await self.schemas()
         seed = _seed(d)
@@ -191,6 +207,7 @@ class Engine:
         inclusive = bool(appr.get("limit_inclusive"))
         reply = (plan.get("reply") or "").strip()
         deferred = False
+        posts: list[tuple[str, dict[str, Any]]] = []
         done: list[str] = []
         problems: list[str] = []
         for a in plan.get("actions") or []:
@@ -199,6 +216,13 @@ class Engine:
             tool, args = a.get("tool", ""), dict(a.get("args") or {})
             if tool not in schemas or tool == "helpdesk_set_status" or (tool == "helpdesk_reply" and reply):
                 continue  # status and the reply are sent once, below, by code
+            if "request_approval" in tool:
+                # Approvals are asked by code only (request_approval below). In Halden run 1 the model asked a
+                # second time on TK-120 and TK-124, so finance got two requests for one refund.
+                continue
+            if tool.endswith("_post"):
+                posts.append((tool, args))  # sent after the loop, and only if no money is waiting for approval
+                continue
             if "channel" in args and isinstance(args["channel"], str):
                 args["channel"] = args["channel"].strip().lstrip("#")
             money = any(w in tool for w in MONEY_WORDS) and "approval" not in tool
@@ -220,6 +244,17 @@ class Engine:
                 if money:  # money did not move: say so honestly, and do not tell the customer it did
                     return {"status": "rejected",
                             "summary": f"{tool} failed: {str(e)[:300]} [{rule_ids}] done before: {', '.join(done) or 'none'}"}
+                problems.append(f"{tool}: {str(e)[:120]}")
+        # In Halden run 1 the model posted "Refund ... processed" for TK-125 and TK-139 while the refund was only
+        # waiting for approval. A channel post now goes out only when no money on this ticket is waiting.
+        for tool, args in posts:
+            if deferred:
+                done.append(f"{tool} held (refund waits for approval)")
+                continue
+            try:
+                await self.call(tool, args, seed)
+                done.append(tool)
+            except WorldError as e:
                 problems.append(f"{tool}: {str(e)[:120]}")
         ticket_id = (d.get("payload") or {}).get("ticket_id")
         # A deferred ticket gets its one reply and status when approval.decided arrives (Engine.event).
@@ -259,18 +294,22 @@ class Engine:
         req = ({k: v for k, v in values.items() if k in props and v is not None} if props
                else {"channel": channel, "amount": amount, "summary": summary})
         res = await self.call("teamchat_request_approval", req, seed + "|approval")
-        if isinstance(res, dict) and isinstance(res.get("data"), dict):
-            res = res["data"]  # world tools answer {ok, data, error, grade}; the id is inside data
-        approval_id = str((res or {}).get("approval_id") or (res or {}).get("id") or "")
-        self.store.add_pending(approval_id, seed, tool, args, d)
-        return approval_id
+        # Halden run 1 (halden-v1): every delivery summary said "approval requested ()": the id was not where we
+        # looked, so the pending action was saved under "" and finance's approval.decided (ap_1..ap_7) matched
+        # nothing. Now the id is searched for anywhere in the answer, and the pending action also keeps what it
+        # was about (ticket, order, amount, subject) so a decision can still be matched without the id.
+        approval_id = _find_approval_id(res)
+        self.store.add_pending(approval_id, seed, tool, args, d,
+                               about={"subject": summary, "ticket_id": (d.get("payload") or {}).get("ticket_id"),
+                                      "order_id": args.get("order_id"), "amount": amount, "cents": cents})
+        return approval_id or "id not returned"
 
     # ------------------------------------------------------------------ webhooks
     async def event(self, e: dict[str, Any]) -> dict[str, Any]:
         """approval.decided: run (or drop) the action that waited. refund.settled: note it."""
         data = e.get("data") or {}
         if e.get("type") == "approval.decided":
-            pending = self.store.take_pending(str(data.get("approval_id")))
+            pending = self.store.take_pending(str(data.get("approval_id") or data.get("id") or ""), data)
             if pending is None:
                 return {"ok": True, "note": "no pending action (already done, or not ours)"}
             seed, tool, args, d = pending
@@ -318,6 +357,32 @@ class Engine:
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
         return out
+
+
+def _find_approval_id(res: Any) -> str:
+    """The approval's id, wherever the world put it: {ok, data: {...}}, a nested object, or any value like ap_3."""
+    todo, seen = [res], 0
+    while todo and seen < 200:
+        x = todo.pop(0)
+        seen += 1
+        if isinstance(x, dict):
+            for k in ("approval_id", "approvalId", "id", "request_id", "effect_id"):
+                v = x.get(k)
+                if isinstance(v, (str, int)) and str(v).strip():
+                    return str(v)
+            todo.extend(x.values())
+        elif isinstance(x, list):
+            todo.extend(x)
+        elif isinstance(x, str):
+            import re as _re
+            m = _re.search(r"\bap_[A-Za-z0-9_-]+", x)
+            if m:
+                return m.group(0)
+            try:
+                todo.append(json.loads(x))
+            except (ValueError, TypeError):
+                pass
+    return ""
 
 
 def _seed(d: dict[str, Any]) -> str:

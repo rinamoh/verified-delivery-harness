@@ -115,3 +115,63 @@ def test_approval_decided_as_a_delivery_pays_once(tmp_path, monkeypatch):
             server.should_exit = True
             await task
     asyncio.run(go())
+
+
+def test_halden_run1_approval_without_id_still_pays_once(tmp_path, monkeypatch):
+    """Halden run 1 (halden-v1): the world's answer had no id where we looked ("approval requested ()"), the
+    model also asked for approval itself and posted "refund processed" while nothing was paid. Now: one request
+    (code only), no post while the refund waits, and the decision is matched to the waiting refund anyway."""
+    plan = {"rule_ids": ["R1", "R10"], "decision": "full refund, over the limit",
+            "actions": [{"tool": "teamchat_request_approval", "args": {"channel": "refund-approvals",
+                                                                       "amount": 420.0, "summary": "model's own"}},
+                        {"tool": "payments_refund", "args": {"order_id": "HT-1002", "line_id": "L1", "amount": 420.0},
+                         "money_cents": 42000},
+                        {"tool": "teamchat_post", "args": {"channel": "refund-approvals",
+                                                           "text": "Refund of 420 processed for HT-1002."}}],
+            "reply": "Your refund is being approved.", "status": "solved"}
+
+    class FakeReply:
+        text, model, input_tokens, output_tokens, seconds = json.dumps(plan), "fake", 1, 1, 0.0
+
+    async def fake_chat(*a, **k):
+        return FakeReply()
+
+    monkeypatch.setattr(engine_mod.llm, "chat", fake_chat)
+    monkeypatch.setattr(engine_mod, "_find_approval_id", lambda res: "")   # the run-1 failure, on purpose
+
+    async def go():
+        world = HaldenWorld("factory-t", "app-t")
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.05)
+        wc = WorldClient(f"http://127.0.0.1:{port}/mcp", "app-t")
+        eng = Engine(wc, MOLD, AppStore(tmp_path / "app.sqlite3"), "1.0.0")
+        try:
+            d = {"kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z",
+                 "payload": {"ticket_id": "T-E3", "order_id": "HT-1002"}}
+            first = await eng.handle(d)
+            assert first["status"] == "deferred"
+            appr = list(world.live.approvals)
+            assert len(appr) == 1                                                    # not two
+            assert not [e for e in world.live.effect_log if "post" in e["kind"] and "approval" not in e["kind"]]
+            dd = {"kind": "approval.decided", "virtual_now": "2026-12-14T10:05:00Z",
+                  "payload": {"approval_id": "ap_1", "decision": "approved"}}
+            assert (await eng.handle(dd))["status"] == "handled"
+            await eng.handle(dd)                                                     # duplicate decision
+            refunds = [e for e in world.live.effect_log if e["kind"] == "refund"]
+            assert len(refunds) == 1 and refunds[0]["amount"] == 420.0
+        finally:
+            await wc.close()
+            server.should_exit = True
+            await task
+    asyncio.run(go())
+
+
+def test_find_approval_id_anywhere():
+    f = engine_mod._find_approval_id
+    assert f({"ok": True, "data": {"approval_id": "ap_3"}}) == "ap_3"
+    assert f({"ok": True, "data": {"approval": {"id": "ap_4"}}, "error": None}) == "ap_4"
+    assert f({"ok": True, "data": "requested ap_5 in refund-approvals"}) == "ap_5"
+    assert f({"ok": True, "data": {"status": "pending"}}) == ""

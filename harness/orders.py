@@ -346,8 +346,11 @@ async def change_delta(old: dict[str, Any], request_text: str, oid: str) -> tupl
     prompt = (
         "A client sent a change order for software that follows this MOLD. Return ONLY the edits as JSON:\n"
         '{"rules": [{"id": "...", "when": "...", "then": "...", "source": "change:' + oid + '"}], '
-        '"replaces": ["ids of old rules these replace"], "approval": {"limit_cents": 0, "channel": "..."} or {}}\n'
+        '"replaces": ["ids of old rules these adjust"], "approval": {"limit_cents": 0, "channel": "..."} or {}}\n'
         "Keep exact numbers and names from the change order. Money in cents. Channel names without '#'.\n"
+        "Old rules are never deleted, so each new rule must say only what changes, and keep every part of the "
+        "old rule that still applies (for example a new refund window still leaves the late-return rule in place, "
+        "with any new bonus added to it).\n"
         f"CHANGE ORDER: {request_text}\n\nMOLD: {json.dumps(old, ensure_ascii=False)[:20000]}"
     )
     reply = await llm.chat("mold", [{"role": "user", "content": prompt}], json_mode=True, max_tokens=2048)
@@ -359,8 +362,19 @@ async def change_delta(old: dict[str, Any], request_text: str, oid: str) -> tupl
 
 def merge_delta(mold: dict[str, Any], delta: dict[str, Any], oid: str) -> dict[str, Any]:
     out = json.loads(json.dumps(mold))
-    drop = {str(x) for x in delta.get("replaces") or [] if str(x) not in ("ORDER",)}
-    rules = [r for r in out.get("rules") or [] if str(r.get("id")) not in drop]
+    # Halden run 1 (halden-v1): the model listed R1 and R2 under "replaces", so they were deleted. R2 (late
+    # returns, day 31 to 60, get store credit) vanished, and after the change TK-121 and TK-122 were refused
+    # outright although the order said "everything else stays the same". A change now never deletes a rule:
+    # a rule it touches stays, with a note that the change's rules win only where the two differ.
+    touched = {str(x) for x in delta.get("replaces") or []}
+    new_ids = [str(r.get("id")) for r in delta.get("rules") or [] if isinstance(r, dict) and r.get("then")]
+    rules = []
+    for r in out.get("rules") or []:
+        r = dict(r)
+        if str(r.get("id")) in touched and str(r.get("id")) != "ORDER":
+            r["note"] = (f"Still in force. Change {oid} ({', '.join(new_ids) or 'see CHANGE rule'}) adjusts it: "
+                         "follow the change where the two differ, and this rule for everything else.")
+        rules.append(r)
     have = {str(r.get("id")) for r in rules}
     for r in delta.get("rules") or []:
         if isinstance(r, dict) and r.get("then") and str(r.get("id")) not in have:

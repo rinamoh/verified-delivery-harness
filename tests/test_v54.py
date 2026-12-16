@@ -121,3 +121,17 @@ def test_money_key_ignores_wording_and_model_keys():
                                                "idempotency_key": "refund-CKO-2-500-20260105"})
     assert a == b
     assert a != _key("CK-2|CKO-2", "payments_refund", {"order_id": "CKO-2", "line_id": "L2", "amount": 500})
+
+
+def test_change_never_deletes_a_rule_halden_run1():
+    """Halden run 1: the change's "replaces" deleted R1 and R2, so late returns lost store credit."""
+    mold = {"rules": [{"id": "R1", "when": "within 30 days", "then": "full refund"},
+                      {"id": "R2", "when": "day 31 to 60", "then": "store credit or exchange"}],
+            "approval": {"limit_cents": 25000}}
+    delta = {"rules": [{"id": "R1_holiday", "when": "delivered Nov 15 to Dec 31", "then": "45 days full refund"},
+                       {"id": "R2_holiday", "when": "late returns", "then": "10% bonus on store credit"}],
+             "replaces": ["R1", "R2"]}
+    out = merge_delta(mold, delta, "halden-change-1")
+    ids = [r["id"] for r in out["rules"]]
+    assert ids[:2] == ["R1", "R2"] and "R1_holiday" in ids and "R2_holiday" in ids
+    assert out["rules"][1]["then"] == "store credit or exchange" and "Still in force" in out["rules"][1]["note"]

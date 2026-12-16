@@ -29,20 +29,59 @@ class AppStore:
     def _k(seed: str, tool: str, args: dict[str, Any]) -> str:
         return json.dumps([seed, tool, {k: v for k, v in args.items() if k != "idempotency_key"}], sort_keys=True)
 
-    def add_pending(self, approval_id: str, seed: str, tool: str, args: dict[str, Any], d: dict[str, Any]) -> None:
+    def add_pending(self, approval_id: str, seed: str, tool: str, args: dict[str, Any], d: dict[str, Any],
+                    about: dict[str, Any] | None = None) -> None:
+        """Save the action that waits for approval. Without an id from the world it is saved under a key of its
+        own ("noid:<ticket>|<tool>"), never under "": in Halden run 1 every request had an empty id, so the
+        primary key kept only the first one and the other four were silently dropped."""
+        key = approval_id or f"noid:{seed}|{tool}"
         with self._lock:
             self._db.execute("INSERT OR IGNORE INTO pending VALUES (?,?,?,?,?,?)",
-                             (approval_id, seed, tool, json.dumps(args), json.dumps(d), time.time()))
+                             (key, seed, tool, json.dumps(args), json.dumps({**d, "_about": about or {}}),
+                              time.time()))
 
-    def take_pending(self, approval_id: str) -> tuple[str, str, dict[str, Any], dict[str, Any]] | None:
-        """Remove and return the waiting action; a second approval.decided for the same id finds nothing."""
+    def take_pending(self, approval_id: str, data: dict[str, Any] | None = None
+                     ) -> tuple[str, str, dict[str, Any], dict[str, Any]] | None:
+        """Remove and return the waiting action; a second approval.decided for the same id finds nothing.
+        Matched by the approval id first; if no saved action has that id, by what the decision is about
+        (subject, ticket, order, amount) among actions saved without an id. The decision's id is then used up,
+        so a duplicate approval.decided still finds nothing."""
+        data = data or {}
         with self._lock:
-            r = self._db.execute("SELECT seed, tool, args, delivery FROM pending WHERE approval_id=?",
-                                 (approval_id,)).fetchone()
+            if approval_id and not self.first_time(f"decided:{approval_id}"):
+                return None  # this decision was already used
+            r = self._db.execute("SELECT approval_id, seed, tool, args, delivery FROM pending WHERE approval_id=?",
+                                 (approval_id,)).fetchone() if approval_id else None
+            if r is None:
+                r = self._match(data)
             if r is None:
                 return None
-            self._db.execute("DELETE FROM pending WHERE approval_id=?", (approval_id,))
-        return r[0], r[1], json.loads(r[2]), json.loads(r[3])
+            self._db.execute("DELETE FROM pending WHERE approval_id=?", (r[0],))
+        d = json.loads(r[4])
+        d.pop("_about", None)
+        return r[1], r[2], json.loads(r[3]), d
+
+    def _match(self, data: dict[str, Any]):
+        rows = self._db.execute("SELECT approval_id, seed, tool, args, delivery FROM pending "
+                                "WHERE approval_id LIKE 'noid:%' ORDER BY at").fetchall()
+        if not rows:
+            return None
+        flat = json.dumps(data, sort_keys=True, default=str)
+
+        def about(row):
+            return (json.loads(row[4]) or {}).get("_about") or {}
+
+        subject = str(data.get("subject") or data.get("summary") or "")
+        for test in (
+            lambda a: subject and a.get("subject") == subject,
+            lambda a: a.get("ticket_id") and f'"{a["ticket_id"]}"' in flat,
+            lambda a: a.get("order_id") and f'"{a["order_id"]}"' in flat,
+            lambda a: a.get("cents") is not None and data.get("amount") in (a.get("cents"), a.get("amount")),
+        ):
+            hits = [row for row in rows if test(about(row))]
+            if len(hits) == 1:
+                return hits[0]
+        return rows[0] if len(rows) == 1 else None
 
     def mark_approved(self, seed: str, tool: str, args: dict[str, Any]) -> None:
         with self._lock:

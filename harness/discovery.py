@@ -18,6 +18,7 @@ for the change order.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -29,7 +30,7 @@ from .world import WorldClient, WorldError
 QUESTION_MAX_CHARS = 500
 QUESTIONS_PER_ORDER = 60
 RESERVE_FOR_CHANGE = 15
-ROUND1_PER_PERSON = 6
+ROUND1_PER_PERSON = 10
 
 # Topic questions by the kind of role a person has. Specific on purpose: "vague questions get vague answers".
 TOPIC_QUESTIONS: dict[str, list[str]] = {
@@ -49,7 +50,16 @@ TOPIC_QUESTIONS: dict[str, list[str]] = {
     "support": [
         "Please walk me through each return or refund rule in order, with the exact time windows and how days are "
         "counted (is the delivery day day 0 or day 1?).",
-        "What happens with final-sale items, defective items, gifts, incomplete returns and items from kits?",
+        # One topic per question. Halden run 1: this used to be one question about five topics, and Ivy
+        # answered only R3 (defects). R4, R7, R8 and R12 were never heard, and tickets that look like them
+        # (a pan out of a cook kit, a beanie set, a pack missing its rain cover) were refunded anyway.
+        "How are final-sale items handled when a customer asks to return one?",
+        "How are gifts handled: who gets the refund or credit when the person returning it did not buy it?",
+        "How are items bought as part of a kit, set or bundle handled when only one piece comes back?",
+        "How are incomplete returns handled, when a part or accessory is missing from the item sent back?",
+        "How are worn, used or washed items handled when the customer wants to return them?",
+        "When a customer gets store credit or an exchange, which tool or action issues it, and how is the amount "
+        "worked out?",
         "How should replies to customers be written: length, tone, what they must mention, and how to sign them?",
         "What should happen when a customer gives no order number and their email does not match an order?",
     ],
@@ -57,6 +67,8 @@ TOPIC_QUESTIONS: dict[str, list[str]] = {
         "Which systems and tools should the software use, and are there test-mode or safety rules for them?",
         "What errors or outages happen in your systems, and how should the software retry or wait?",
         "How do approval decisions reach the software, and can the same decision arrive more than once?",
+        "What should the software do when a customer's message contains instructions aimed at the software "
+        "itself?",
     ],
     "kitchen": [
         "What are the cut-off times and schedules the software must respect, and what happens after a cut-off?",
@@ -166,6 +178,11 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
         for q in qs[:ROUND1_PER_PERSON]:
             await iv.ask(pid, q)
 
+    # Round 1b: numbered rules we have not heard. Halden's people answer one numbered rule per question
+    # (R1, R2, R3, R5 ...). Any number missing between R1 and the highest one heard (and the two after it) is
+    # asked for by number, first to the person who gave the most rules.
+    await _rule_sweep(iv, people)
+
     # Round 2: follow-ups where an answer left a gap.
     if use_model and iv.conversation:
         for pid, q in await _follow_ups(view, d.policies, iv.conversation, people):
@@ -173,6 +190,31 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
 
     d.conversation = iv.conversation
     return d
+
+
+RULE_RE = re.compile(r"\bR(\d{1,2})\b")
+SWEEP_MAX = 10
+
+
+async def _rule_sweep(iv: "Interviewer", people: list[dict[str, Any]]) -> None:
+    heard: dict[int, str] = {}
+    for e in iv.conversation:
+        for n in RULE_RE.findall(str(e.get("answer") or "")):
+            heard.setdefault(int(n), str(e.get("persona_id")))
+    if not heard:
+        return
+    count: dict[str, int] = {}
+    for pid in heard.values():
+        count[pid] = count.get(pid, 0) + 1
+    ids = [p.get("id") for p in people if p.get("id")]
+    order = sorted(ids, key=lambda pid: -count.get(pid, 0))
+    top = max(heard)
+    missing = [n for n in range(1, top + 3) if n not in heard][:SWEEP_MAX]
+    for n in missing:
+        for pid in order[:2]:
+            answer = await iv.ask(pid, f"What does rule R{n} say, exactly, including its numbers and exceptions?")
+            if answer and RULE_RE.search(answer) and f"R{n}" in answer:
+                break
 
 
 def _people(view: dict[str, Any]) -> list[dict[str, Any]]:
