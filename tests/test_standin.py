@@ -51,5 +51,18 @@ def test_standin_full_order_flow(tmp_path, monkeypatch):
     assert "stage 1 add_cents: passed" in log
     ledger = [json.loads(l) for f in (tmp_path / "records" / "ledger").glob("*.jsonl") for l in f.read_text().splitlines()]
     assert {"discovery", "mold", "plan", "stage:add_cents"} <= {l["stage"] for l in ledger}
+    # planted bugs: run after the release, recorded in the checks repo and the ledger
+    import time
+    for _ in range(100):  # it runs in the background after the release
+        if (checks / "mutants" / "1.0.0.json").exists():
+            break
+        time.sleep(0.2)
+    bugs = json.loads((checks / "mutants" / "1.0.0.json").read_text())
+    assert bugs["planted"] >= 1 and bugs["caught"] >= 1 and "add_cents" in bugs["helpers"]
+    time.sleep(0.5)  # the ledger line is written right after the record
+    ledger = [json.loads(l) for f in (tmp_path / "records" / "ledger").glob("*.jsonl") for l in f.read_text().splitlines()]
+    planted = [l for l in ledger if l["stage"] == "planted-bugs"]
+    assert planted and planted[0]["outcome"] == "done" and planted[0]["commit_sha"]
+    assert not list(repo.rglob("mutants"))                # never in the product repo
     convo = list((tmp_path / "records" / "conversations").glob("*.jsonl"))
     assert convo and len(convo[0].read_text().splitlines()) >= 4

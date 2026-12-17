@@ -1,0 +1,15 @@
+.venv
+.env
+*.pem
+data
+records
+ledger
+conversations
+deliveries
+webhooks
+.git
+.pytest_cache
+**/__pycache__
+*.egg-info
+tests
+docs

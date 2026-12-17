@@ -23,7 +23,19 @@ import httpx
 PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
+    # Final 2 (sandbox): Sim Hours' metered model service. Its address is only known at run time, so it is
+    # read from SIMHOURS_MODEL_OPENAI_BASE_URL when a call is made. Used only by roles set to "simhours:<model>".
+    "simhours": ("", ("SIMHOURS_MODEL_API_KEY",)),
 }
+
+
+def _base_url(provider: str) -> str:
+    if provider == "simhours":
+        base = os.environ.get("SIMHOURS_MODEL_OPENAI_BASE_URL", "").rstrip("/")
+        if not base:
+            raise LLMError("simhours model service: SIMHOURS_MODEL_OPENAI_BASE_URL is not set")
+        return base
+    return PROVIDERS[provider][0]
 
 # Which model does which job (decision T5, 15 Dec). Overridable by environment variable.
 ROLES = {
@@ -88,7 +100,7 @@ async def _chat(role_or_model: str, messages: list[dict[str, str]], *, temperatu
     provider, _, model = spec.partition(":")
     if provider not in PROVIDERS:
         raise LLMError(f"unknown provider in {spec!r}")
-    url = PROVIDERS[provider][0] + "/chat/completions"
+    url = _base_url(provider) + "/chat/completions"
     body: dict[str, Any] = {"model": model, "messages": messages, "temperature": temperature,
                             "max_tokens": max_tokens}
     if json_mode:

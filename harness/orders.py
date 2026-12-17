@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import build, discovery, llm, mold as moldlib
+from . import build, discovery, llm, mold as moldlib, mutants
 from .github import GitHubApp, GitHubError, Identity, commit_all, init_repo, push
 from .records import Records
 from .store import Store
@@ -50,6 +50,7 @@ class OrderPipeline:
         self.relay = relay
         self.public_url = public_url.rstrip("/")
         self._product_locks: dict[str, asyncio.Lock] = {}
+        self._background: set[asyncio.Task] = set()  # planted-bug runs after a release
 
     def product_dir(self, product_id: str) -> Path:
         d = self.workdir / "products" / product_id
@@ -109,6 +110,32 @@ class OrderPipeline:
         res = await world.call("mark_build_complete", {"order_id": oid, "release": release})
         self.store.set_order_state(oid, "live", stage="shift", note=f"mark_build_complete: {json.dumps(res)[:200]}",
                                    release=release)
+        # Planted bugs (Final 3, Checks and gate): after the release, in the background, so it cannot delay
+        # the release or the shift. It reads the released helpers and writes only to the checks repo.
+        task = asyncio.create_task(self.planted_bugs(order, repo, checks, version))
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def planted_bugs(self, order: dict[str, Any], repo: Path, checks: Path, version: str) -> None:
+        """Plant small bugs in each released helper and record which ones its checks caught (mutants.py)."""
+        oid, pid = order["order_id"], order["product_id"]
+        t0 = time.time()
+        sha = None
+        try:
+            blocks = mutants.helper_blocks((repo / "app" / "rules.py").read_text(encoding="utf-8"))
+            rec = await asyncio.to_thread(mutants.plant_and_check, blocks, checks,
+                                          self.product_dir(pid) / "planted-bugs-scratch")
+            rec.update({"version": version, "order_id": oid, "run_id": order.get("run_id")})
+            mutants.save(rec, checks, version)
+            sha = commit_all(checks, f"{version}: planted bugs, {rec['caught']} of {rec['planted']} caught",
+                             await self._identity())
+            await self._push(checks, f"{pid}-checks")
+            outcome, note = "done", (f"{rec['caught']} of {rec['planted']} planted bugs caught in "
+                                     f"{len(blocks)} helpers; record and commit are in the checks repo")
+        except Exception as e:  # a record that could not be made is logged as such, never invented
+            outcome, note = "error", f"planted bugs not run: {type(e).__name__}: {e}"[:300]
+        build.ledger(self.records, product_id=pid, order_id=oid, run_id=order.get("run_id"), stage="planted-bugs",
+                     role="none", replies=[], started=t0, outcome=outcome, commit=sha, issue=None, note=note)
 
     # ------------------------------------------------------------------ change order
     async def change(self, order: dict[str, Any], world: WorldClient) -> None:

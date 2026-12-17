@@ -249,6 +249,11 @@ def nudges(mold: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any], to
         out.append("Your plan says the refund waits for approval but puts no refund or credit in actions, so nothing "
                    "is sent for approval. Put the refund or credit in actions with its amount: code sends anything "
                    "over the limit for approval by itself. Do not hand the ticket to a person for that reason.")
+    if _says_money_moves(plan, words):
+        out.append("Your decision says money is being returned (refund, credit or a return being processed), but "
+                   "actions has no refund or credit, so nothing would happen. If the rules allow it, put the refund "
+                   "or credit in actions with its exact amount (code sends anything over the limit for approval). "
+                   "If they do not, change the decision and the reply to say what really happens.")
     computed = facts.get("computed_by_code") or {}
     days = computed.get("days_since_delivery")
     p = params(mold)
@@ -267,6 +272,25 @@ def nudges(mold: dict[str, Any], facts: dict[str, Any], plan: dict[str, Any], to
                    "store credit of the price paid less the $8 label fee (plus any bonus the change rules give), "
                    "stating the exact dollar amount, or an exchange, and set the status to waiting on the customer.")
     return out
+
+
+_ACTING = re.compile(r"\b(processing|processed|process the|issuing|issued|approved|refunding|refunded|"
+                     r"will refund|will be refunded|crediting|credited)\b")
+_NOT_ACTING = ("offer", "cannot", "can't", "can not", "not eligible", "ineligible", "deny", "denied", "declin",
+               "outside", "waiting", "need the", "need your", "missing", "please provide", "hand", "escalat",
+               "with_person", "not process", "unable", "no refund", "approval")
+
+
+def _says_money_moves(plan: dict[str, Any], words: str) -> bool:
+    """Halden run 4, TK-109: the decision said "Processing partial kit return for pan" (R1, R12) and the plan held
+    only a reply: no refund was made. True when the plan's own words say money moves now, and nothing in them says
+    it is only offered, refused, waiting or handed on. Money already in actions is checked by the caller."""
+    if plan.get("handoff") or str(plan.get("status", "")).startswith(("waiting", "with_person")):
+        return False
+    decision = str(plan.get("decision", "")).lower()
+    if not re.search(r"refund|credit|return", decision) or not _ACTING.search(decision):
+        return False
+    return not any(w in words for w in _NOT_ACTING)
 
 
 DECLINE_WORDS = ("declin", "no replacement", "not want a replacement", "don't want a replacement",

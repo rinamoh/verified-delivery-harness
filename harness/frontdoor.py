@@ -16,6 +16,7 @@ session between calls (stateless_http=True), so a restart loses nothing.
 from __future__ import annotations
 
 import asyncio
+import os
 import json
 import time
 from typing import Any, Awaitable, Callable
@@ -35,6 +36,11 @@ Pipeline = Callable[[dict[str, Any]], Awaitable[None]]
 
 # Margin kept back from the delivery deadline so our answer reaches Sim Hours in time.
 DEADLINE_MARGIN_S = 5.0
+# The longest we keep Sim Hours waiting before answering "deferred" (accepted, still working; the work then
+# finishes once). Halden run 4 (16 Dec): every ticket answered after 50 s was marked late, and so were some at
+# 43 s, although the relay's deadline said 120 s: time in the relay's queue counts against us. No ticket
+# answered within 41 s was late. 25 s keeps a wide margin below that.
+ANSWER_WITHIN_S = float(os.environ.get("VDH_ANSWER_WITHIN_S", "25"))
 ORDER_ACCEPTED = "accepted; working in the background"
 # The contract caps a deliver summary at 2,000 characters.
 SUMMARY_MAX_CHARS = 2000
@@ -277,7 +283,8 @@ class FrontDoor:
         """Exactly once: claim the request_id, serve it once, and return the stored answer to every repeat."""
         received = time.time()
         # The relay tells us each item's real deadline (e.g. 120 s for Halden); otherwise the contract default.
-        budget = (deadline_s if deadline_s is not None else self.settings.deliver_deadline_s) - DEADLINE_MARGIN_S
+        budget = min((deadline_s if deadline_s is not None else self.settings.deliver_deadline_s) - DEADLINE_MARGIN_S,
+                     ANSWER_WITHIN_S)
         run_id = self._run_id_for(d["product_id"])
         state, row = self.store.claim_delivery(d)
 

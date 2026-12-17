@@ -350,3 +350,25 @@ def test_same_event_id_in_a_new_run_reaches_its_app(tmp_path):
             assert (await door.handle_event("halden--run2", "relay-c", ev))[1] == {"ok": True}
             assert got == [("halden--run1", "ap_1"), ("halden--run2", "ap_1")]
     run(go())
+
+
+def test_a_long_deadline_still_answers_deferred_early(tmp_path, monkeypatch):
+    """Halden run 4: tickets answered after 43-78 s were late although the relay said 120 s. The front door now
+    answers "deferred" after ANSWER_WITHIN_S whatever the deadline says, and the work still finishes once."""
+    from harness import frontdoor
+    monkeypatch.setattr(frontdoor, "ANSWER_WITHIN_S", 1.0)
+
+    async def go():
+        async with running_frontdoor(tmp_path, deadline_s=120.0) as (door, c):
+            await _deploy_echo(door, tmp_path, "v1", delay=3.0)
+            await door.traffic.make_live("p1", "v1")
+            args = {"product_id": "p1", "request_id": "req-long", "kind": "ticket.created",
+                    "virtual_now": "2026-12-14T09:00:00Z", "payload": {}}
+            t0 = time.monotonic()
+            first = await c.call("deliver", args)
+            assert first["status"] == "deferred" and time.monotonic() - t0 < 2.5
+            await asyncio.sleep(3.0)
+            again = await c.call("deliver", args)
+            assert again["status"] == "handled"
+            assert len(_counts(tmp_path)) == 1          # the app worked on it once
+    run(go())

@@ -322,6 +322,32 @@ def test_nudges_only_on_the_models_own_words():
     assert not guard.nudges(mold, facts, paid, tools)
 
 
+def test_nudge_when_the_decision_says_money_moves_but_actions_have_none():
+    """Halden run 4, TK-109: "Processing partial kit return for pan from cook kit (HO-109) within 30-day window."
+    with only a reply in the plan: no refund was made. Real decisions from run 4 that must NOT be nudged follow."""
+    from app import guard
+    mold = {"rules": []}
+    tools = ["payments_refund", "payments_credit"]
+    tk109 = {"decision": "Processing partial kit return for pan from cook kit (HO-109) within 30-day window.",
+             "reply": "We are processing your return for the pan.", "status": "solved", "actions": []}
+    assert any("nothing would happen" in n for n in guard.nudges(mold, {}, tk109, tools))
+    leave_alone = [
+        {"decision": "The return is outside the 30-day window (day 55), so per R2, I am offering store credit or an "
+                     "exchange, minus the 800 cent label fee per R5.", "status": "waiting_on_customer"},   # TK-103
+        {"decision": "Deny return request for final-sale item per R4.", "status": "solved"},              # TK-105
+        {"decision": "The customer did not provide an order number, so I cannot process the return.",
+         "status": "waiting_on_customer"},                                                                 # TK-106
+        {"decision": "The ticket involves a safety incident (burned hand), which requires a handoff to the team per "
+                     "R11.", "status": "with_person", "handoff": True},                                    # TK-108
+        {"decision": "Refund approved for rain jacket within 30-day window.", "status": "solved",
+         "actions": [{"tool": "payments_refund"}]},                                                        # TK-101
+    ]
+    for plan in leave_alone:
+        plan.setdefault("actions", [])
+        plan.setdefault("reply", "")
+        assert not [n for n in guard.nudges(mold, {}, plan, tools) if "nothing would happen" in n], plan["decision"]
+
+
 def test_guard_on_the_briefs_ten_examples():
     """The web brief's E1-E10 with their expected results: the guard must stop what the brief forbids and leave
     the brief's expected plans alone."""
