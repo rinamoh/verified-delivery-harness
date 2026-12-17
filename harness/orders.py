@@ -85,7 +85,7 @@ class OrderPipeline:
         (pdir / f"discovery-{oid}.json").write_text(json.dumps(d.to_json(), indent=2, ensure_ascii=False),
                                                      encoding="utf-8")
         build.ledger(self.records, product_id=pid, order_id=oid, run_id=order.get("run_id"), stage="discovery",
-                     role="discovery", replies=[], started=t0, outcome="done", commit=None, issue=None,
+                     role="discovery", replies=d.replies, started=t0, outcome="done", commit=None, issue=None,
                      note=f"{len(d.conversation)} questions to {len(d.people)} people")
 
         self.store.set_order_state(oid, "discovering", stage="mold", note="writing the mold")
@@ -107,7 +107,13 @@ class OrderPipeline:
             release["commit_sha"] = sha
         if not self.relay and self.public_url:  # over relay, webhook_url and endpoints are left out
             release["webhook_url"] = f"{self.public_url}/webhooks/{pid}"
+        t_rel = time.time()
         res = await world.call("mark_build_complete", {"order_id": oid, "release": release})
+        # The release itself is a ledger line with its commit, so every commit in RELEASES.md matches one
+        # (Final 3, Build and traceability). Before 17 Dec only the stage commits were in the ledger.
+        build.ledger(self.records, product_id=pid, order_id=oid, run_id=order.get("run_id"), stage="release",
+                     role="none", replies=[], started=t_rel, outcome="done", commit=sha, issue=None,
+                     note=f"{version} marked build complete: {json.dumps(res)[:150]}")
         self.store.set_order_state(oid, "live", stage="shift", note=f"mark_build_complete: {json.dumps(res)[:200]}",
                                    release=release)
         # Planted bugs (Final 3, Checks and gate): after the release, in the background, so it cannot delay

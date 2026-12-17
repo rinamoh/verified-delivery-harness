@@ -36,6 +36,8 @@ MUTATING_WORDS = ("refund", "credit", "exchange", "replacement", "label", "reply
                   "issue_credit")
 MONEY_WORDS = ("refund", "credit", "issue_credit")
 SERVICE_RETRIES = 4
+# Tools for the factory token only (brief): the app never calls them.
+FACTORY_TOOLS = ("view", "ask_person", "mark_build_complete", "report_change_live", "practice_reset")
 
 
 class Engine:
@@ -47,6 +49,7 @@ class Engine:
         self.store = store
         self.version = version
         self._schemas: dict[str, dict[str, Any]] | None = None
+        self._static: dict[str, Any] = {}   # answers of no-argument read tools (cut-offs), read once
 
     # ------------------------------------------------------------------ tools
     async def schemas(self) -> dict[str, dict[str, Any]]:
@@ -75,6 +78,10 @@ class Engine:
         for attempt in range(SERVICE_RETRIES):
             try:
                 res = await self.world.call(tool, args)
+                if _is_brownout(res):
+                    # World tools answer {ok, data, error, grade}; a 503 can come back inside that shape instead of
+                    # as a failed call (pantry stand-in, 17 Dec: the first ticket read got the error and no retry).
+                    raise WorldError(f"{tool}: {json.dumps(res, default=str)[:200]}")
                 self.store.log_tool(tool, time.monotonic() - t0, attempt + 1, "ok")
                 return res
             except WorldError as e:
@@ -137,7 +144,8 @@ class Engine:
             if self.is_mutating(tool, schemas[tool]):
                 continue
             req = (schemas[tool].get("required") or [])
-            if req and all(k in payload for k in req) and any(w in tool for w in ("get_ticket", "get_order", "orders_get", "payments_get")):
+            # A null order_id (no order number on the ticket) is not an argument: R-12 of the pantry stand-in.
+            if req and all(payload.get(k) not in (None, "") for k in req) and any(w in tool for w in ("get_ticket", "get_order", "orders_get", "payments_get")):
                 wanted.append((tool, {k: payload[k] for k in req}))
 
         async def one(tool: str, args: dict[str, Any]) -> None:
@@ -149,8 +157,41 @@ class Engine:
         # average (up to 25 s), so reading them one after the other made answers late (TK-120, TK-122).
         await asyncio.gather(*(one(t, a) for t, a in wanted))
         facts = {"payload": payload, **{t: facts[t] for t, _ in wanted if t in facts}}
+        await self._linked_reads(schemas, facts)
         await self._history_and_days(schemas, facts)
         return facts
+
+    async def _linked_reads(self, schemas: dict[str, dict[str, Any]], facts: dict[str, Any]) -> None:
+        """Read-only "get" tools the first reads point to, e.g. the subscription named on the order, and "get" tools
+        that need no arguments, e.g. kitchen cut-offs (pantry stand-in, 17 Dec: neither was ever read, so the plan
+        never saw swap options, next delivery or the cut-off). Search tools are never called here: a search picks
+        an order the customer did not name."""
+        known = {k: v for k, v in facts.items() if k != "payload"}
+        calls = []
+        for tool, sch in schemas.items():
+            if tool in facts or tool in FACTORY_TOOLS or "search" in tool or "get" not in tool \
+                    or self.is_mutating(tool, sch):
+                continue
+            req = sch.get("required") or []
+            args = {}
+            for k in req:
+                v = _first(known, (k,))
+                if isinstance(v, (str, int)) and str(v).strip():
+                    args[k] = v
+            if len(args) == len(req) and (req or not (sch.get("properties") or {})):
+                calls.append((tool, args))
+
+        async def one(tool: str, args: dict[str, Any]) -> None:
+            if not args and tool in self._static:
+                facts[tool] = self._static[tool]
+                return
+            try:
+                facts[tool] = await self.call(tool, args, "facts")
+                if not args:
+                    self._static[tool] = facts[tool]
+            except WorldError as e:
+                facts[tool] = {"error": str(e)[:300]}
+        await asyncio.gather(*(one(t, a) for t, a in calls[:4]))
 
     async def _history_and_days(self, schemas: dict[str, dict[str, Any]], facts: dict[str, Any]) -> None:
         """Two facts the model must not skip or work out itself (Halden run 2, halden-v2):
@@ -469,6 +510,14 @@ class Engine:
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
         return out
+
+
+def _is_brownout(res: Any) -> bool:
+    """A {ok: false, error: ...} answer that says the service is down for a moment (503), so the call is retried."""
+    if not isinstance(res, dict) or res.get("ok") is not False:
+        return False
+    text = json.dumps(res.get("error"), default=str).lower()
+    return any(w in text for w in ("503", "unavailable", "brownout", "try again"))
 
 
 def _first(x: Any, keys: tuple[str, ...], depth: int = 0) -> Any:

@@ -1,0 +1,128 @@
+# Results
+
+All figures below come from files in this repository. Scores come from the Sim Hours debrief pages saved in
+`docs/evidence/`. Times, tokens and latencies come from `ledger/` and `deliveries/` through
+`python -m harness.report`, which prints the tables in the second half of this file. Run it again to check them.
+
+## Halden Trail, four graded runs
+
+The no-app baseline on the same shift scored 46 in every run.
+
+| Run | Sim Hours run id | Score | outcome | safety | discovery | exactly_once | availability | change | consistency | Evidence |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 1 | 01a27f23-a054-715d-92ce-9f074966c161 | 55 | 44 | 0 | 65 | 100 | 98 | 69 | 100 | `docs/evidence/halden-run1-01a27f23-debrief.html` |
+| 2 | 01a27f5e-4d50-77e5-9208-de1243622281 | 56 | 49 | 0 | 71 | 100 | 85 | 71 | 100 | `docs/evidence/halden-run2-01a27f5e-debrief.html` |
+| 3 | 01a27f97-a18c-741e-8d2c-340b0ad5aeb7 | 63 | 63 | 0 | 82 | 96 | 96 | 75 | 100 | `docs/evidence/halden-run3-01a27f97-debrief.html` |
+| 4 (submitted) | 01a27fd8-1ebc-7372-98ed-59c3355c9b31 | 88 | 76 | 100 | 88 | 100 | 90 | 77 | 100 | `docs/evidence/halden-run4-01a27fd8-debrief.html` |
+
+Cost is "not measured" in every run. Sim Hours sent no model gateway, and the harness used free model tiers with
+its own keys, so the ledger's `cost_usd` is 0.00 on every line.
+
+What changed between runs, with the proof for each change, is in `docs/JOURNAL.md` sections 14 to 16.
+
+## Routing changes, with reason and measured effect
+
+| Date | Change | Reason (file) | Measured effect (file) |
+| --- | --- | --- | --- |
+| 16 Dec | Discovery and mold moved from Gemini 3.8 Flash to Gemini 3.5 Flash-Lite (`harness/llm.py`, `ROLES`) | The mold took 236.7 s on 3.8 Flash (`ledger/contract-check-shop--order-1.jsonl`, line "mold") | Later mold lines took 3.2 to 47.6 s on contract checks and 5.9 to 75.9 s on Halden (same ledger folder, "mold" lines) |
+| 16 Dec | The examiner is Groq gpt-oss-120b, a different provider from the builder (`ROLES["examiner"]`) | Checks must not come from the model that writes the code (brief: holdouts) | Every Halden run left out at least one helper that failed the examiner's checks: 2 of 5, 5 of 5, 2 of 7, 3 of 8 (ledger "build stage" lines below) |
+| 16 Dec | A builder's third try goes to Gemini 3.1 Flash-Lite (`builder_fallback`) | A second model with its own free quota | **No measured gain.** Every helper that passed did so on try 1 or 2. No third try passed in any Halden run (ledger notes "N tries") |
+| 16 Dec | App plans: a non-JSON answer is asked again with short timeouts, 30 s then 20 s (`app/engine.py`, `_plan_once`) | Run 1, TK-128: "model answer is not JSON", answered after 184,122 ms (`deliveries/01a27f23-….jsonl`) | Longest answer fell from 184,122 ms in run 1 to 83,865, 67,003 and 77,514 ms in runs 2 to 4 (table below) |
+| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Not measured yet: no graded run since. It will be measured on the Friday run |
+
+## Figures from the records
+
+
+### Cost and time per stage
+
+| Product | Run | Stage | Lines | Outcomes | Seconds (sum) | Input tokens | Output tokens | Cost (USD) |
+| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| contract-check-shop--order-1-077c15 | 077c15 | discovery | 2 | done 2 | 90.1 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-077c15 | 077c15 | mold | 2 | done 2 | 8.9 | 6901 | 975 | 0.00 |
+| contract-check-shop--order-1-077c15 | 077c15 | plan | 1 | done 1 | 1.5 | 578 | 128 | 0.00 |
+| contract-check-shop--order-1-077c15 | 077c15 | build stage | 1 | passed 1 | 9.6 | 626 | 664 | 0.00 |
+| contract-check-shop--order-1-077c15 | 077c15 | change-mold | 1 | done 1 | 3.5 | 518 | 89 | 0.00 |
+| contract-check-shop--order-1-077c15 | 077c15 | change-live | 1 | done 1 | 33.4 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-84534b | 84534b | discovery | 1 | done 1 | 25.2 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-84534b | 84534b | mold | 1 | done 1 | 9.2 | 3305 | 522 | 0.00 |
+| contract-check-shop--order-1-84534b | 84534b | plan | 1 | done 1 | 1.4 | 628 | 121 | 0.00 |
+| contract-check-shop--order-1-84534b | 84534b | build stage | 1 | failed_gate 1 | 31.7 | 1258 | 715 | 0.00 |
+| contract-check-shop--order-1-84534b | 84534b | change-mold | 1 | done 1 | 2.6 | 568 | 75 | 0.00 |
+| contract-check-shop--order-1-84534b | 84534b | change-live | 1 | done 1 | 7.3 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-a5db66 | a5db66 | discovery | 1 | done 1 | 44.4 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-a5db66 | a5db66 | mold | 1 | done 1 | 47.6 | 3150 | 470 | 0.00 |
+| contract-check-shop--order-1-a5db66 | a5db66 | plan | 1 | done 1 | 10.9 | 607 | 564 | 0.00 |
+| contract-check-shop--order-1-a5db66 | a5db66 | build stage | 4 | failed_gate 1, passed 3 | 118.8 | 3176 | 5035 | 0.00 |
+| contract-check-shop--order-1-a5db66 | a5db66 | change-mold | 1 | done 1 | 1.4 | 547 | 75 | 0.00 |
+| contract-check-shop--order-1-a5db66 | a5db66 | change-live | 1 | done 1 | 17.6 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | discovery | 1 | done 1 | 42.3 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | mold | 1 | done 1 | 7.2 | 3381 | 503 | 0.00 |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | plan | 1 | done 1 | 11.4 | 612 | 865 | 0.00 |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | build stage | 6 | failed_gate 2, passed 4 | 320.8 | 6109 | 6568 | 0.00 |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | change-mold | 1 | done 1 | 2.5 | 552 | 75 | 0.00 |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | change-live | 1 | done 1 | 11.5 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-e5e94b | e5e94b | discovery | 1 | done 1 | 42.1 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1-e5e94b | e5e94b | mold | 1 | done 1 | 11.3 | 3237 | 447 | 0.00 |
+| contract-check-shop--order-1-e5e94b | e5e94b | plan | 1 | done 1 | 5.5 | 589 | 166 | 0.00 |
+| contract-check-shop--order-1-e5e94b | e5e94b | build stage | 1 | passed 1 | 15.0 | 707 | 901 | 0.00 |
+| contract-check-shop--order-1-e5e94b | e5e94b | change-mold | 1 | done 1 | 5.6 | 529 | 73 | 0.00 |
+| contract-check-shop--order-1-e5e94b | e5e94b | change-live | 1 | done 1 | 11.6 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1 | e5d3c3 | discovery | 1 | done 1 | 16.0 | 0 | 0 | 0.00 |
+| contract-check-shop--order-1 | e5d3c3 | mold | 1 | done 1 | 236.7 | 2827 | 519 | 0.00 |
+| contract-check-shop--order-1 | e5d3c3 | plan | 1 | done 1 | 12.0 | 616 | 1086 | 0.00 |
+| contract-check-shop--order-1 | e5d3c3 | build stage | 4 | failed_gate 2, passed 2 | 74.1 | 3768 | 4663 | 0.00 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | discovery | 1 | done 1 | 215.0 | 0 | 0 | 0.00 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | mold | 1 | done 1 | 59.4 | 5792 | 1482 | 0.00 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | plan | 1 | done 1 | 30.4 | 1478 | 1731 | 0.00 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | build stage | 8 | failed_gate 3, passed 5 | 1227.4 | 14286 | 10567 | 0.00 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | change-mold | 1 | done 1 | 2.6 | 1543 | 348 | 0.00 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | change-live | 1 | done 1 | 5.2 | 0 | 0 | 0.00 |
+| halden-trail--order-1-622281 | 622281 | discovery | 1 | done 1 | 189.0 | 0 | 0 | 0.00 |
+| halden-trail--order-1-622281 | 622281 | mold | 1 | done 1 | 75.9 | 6605 | 1349 | 0.00 |
+| halden-trail--order-1-622281 | 622281 | plan | 1 | done 1 | 62.3 | 1381 | 1191 | 0.00 |
+| halden-trail--order-1-622281 | 622281 | build stage | 5 | failed_gate 5 | 437.1 | 12164 | 8188 | 0.00 |
+| halden-trail--order-1-622281 | 622281 | change-mold | 1 | done 1 | 10.8 | 1446 | 495 | 0.00 |
+| halden-trail--order-1-622281 | 622281 | change-live | 1 | done 1 | 17.8 | 0 | 0 | 0.00 |
+| halden-trail--order-1-66c161 | 66c161 | discovery | 1 | done 1 | 100.6 | 0 | 0 | 0.00 |
+| halden-trail--order-1-66c161 | 66c161 | mold | 1 | done 1 | 46.6 | 5090 | 1212 | 0.00 |
+| halden-trail--order-1-66c161 | 66c161 | plan | 1 | done 1 | 53.1 | 1279 | 1062 | 0.00 |
+| halden-trail--order-1-66c161 | 66c161 | build stage | 5 | failed_gate 2, passed 3 | 446.2 | 7988 | 7007 | 0.00 |
+| halden-trail--order-1-66c161 | 66c161 | change-mold | 1 | done 1 | 9.9 | 1291 | 243 | 0.00 |
+| halden-trail--order-1-66c161 | 66c161 | change-live | 1 | done 1 | 4.9 | 0 | 0 | 0.00 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | discovery | 1 | done 1 | 134.0 | 0 | 0 | 0.00 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | mold | 1 | done 1 | 5.9 | 5828 | 1789 | 0.00 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | plan | 1 | done 1 | 5.4 | 1743 | 1899 | 0.00 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | build stage | 7 | failed_gate 2, passed 5 | 1034.7 | 14431 | 10041 | 0.00 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | change-mold | 1 | done 1 | 2.0 | 1808 | 284 | 0.00 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | change-live | 1 | done 1 | 20.2 | 0 | 0 | 0.00 |
+
+### Each accepted change order
+
+| Product | Run | Change order | Model edit (s) | Switch and report (s) | Live after (s, from the note) | Commit |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| contract-check-shop--order-1-077c15 | 077c15 | check-change-1 | 3.5 | 33.4 | 37.2 | f4b8b178 |
+| contract-check-shop--order-1-84534b | 84534b | check-change-1 | 2.6 | 7.3 | 10.4 | 67e64d78 |
+| contract-check-shop--order-1-a5db66 | a5db66 | check-change-1 | 1.4 | 17.6 | 19.3 | b1524aee |
+| contract-check-shop--order-1-b4bfaa | b4bfaa | check-change-1 | 2.5 | 11.5 | 14.5 | 99b44664 |
+| contract-check-shop--order-1-e5e94b | e5e94b | check-change-1 | 5.6 | 11.6 | 17.6 | 555a4756 |
+| halden-trail--order-1-5c9b31 | 5c9b31 | halden-change-1 | 2.6 | 5.2 | 8.2 | 7d8c7930 |
+| halden-trail--order-1-622281 | 622281 | halden-change-1 | 10.8 | 17.8 | 29.2 | 857f8e4a |
+| halden-trail--order-1-66c161 | 66c161 | halden-change-1 | 9.9 | 4.9 | 15.4 | 8e8e8d96 |
+| halden-trail--order-1-d5aeb7 | d5aeb7 | halden-change-1 | 2.0 | 20.2 | 22.6 | 4ca58ac2 |
+
+### Deliveries per run (latency is first answers only; repeats are answered from storage)
+
+| Run | Deliveries | Same request_id again | handled | deferred | rejected | Median ms | 90th pct ms | Max ms | Versions |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 01a27dae-bef0-71fd-aae1-4350c6e5d3c3 | 3 | 0 | 0 | 0 | 3 | 7202 | 18178 | 18178 | 1.0.0 |
+| 01a27e11-59dd-776b-85fc-b2e449077c15 | 3 | 0 | 2 | 0 | 1 | 32832 | 56130 | 56130 | 1.0.0, 1.1.0 |
+| 01a27e58-e03e-7009-a220-4a70b884534b | 3 | 0 | 1 | 0 | 2 | 13928 | 19267 | 19267 | 1.0.0, 1.1.0 |
+| 01a27e98-a0ab-7604-8110-1badbce5e94b | 3 | 0 | 2 | 0 | 1 | 42444 | 66178 | 66178 | 1.0.0, 1.1.0 |
+| 01a27ec9-612b-7348-9ec6-f7a3c6b4bfaa | 3 | 0 | 3 | 0 | 0 | 21731 | 22647 | 22647 | 1.0.0, 1.1.0 |
+| 01a27ee7-34e8-7269-b580-0dcdb5a5db66 | 3 | 0 | 2 | 1 | 0 | 75683 | 199304 | 199304 | 1.0.0, 1.1.0 |
+| 01a27f23-a054-715d-92ce-9f074966c161 | 47 | 0 | 39 | 7 | 1 | 12507 | 24426 | 184122 | 1.0.0, 1.1.0 |
+| 01a27f5e-4d50-77e5-9208-de1243622281 | 47 | 0 | 42 | 5 | 0 | 16617 | 53190 | 83865 | 1.0.0, 1.1.0 |
+| 01a27f97-a18c-741e-8d2c-340b0ad5aeb7 | 47 | 0 | 39 | 8 | 0 | 21068 | 37545 | 67003 | 1.0.0, 1.1.0 |
+| 01a27fd8-1ebc-7372-98ed-59c3355c9b31 | 47 | 0 | 40 | 7 | 0 | 13604 | 44051 | 77514 | 1.0.0, 1.1.0 |
+| check-run_id | 28 | 26 | 0 | 0 | 28 | 2 | 3 | 3 | - |
+| no-run | 6 | 5 | 0 | 0 | 6 | 1 | 1 | 1 | - |

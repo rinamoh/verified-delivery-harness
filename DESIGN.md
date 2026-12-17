@@ -1,54 +1,100 @@
 # Design: the Verified Delivery Harness
 
-This file covers the choices and the reasons behind them. Decisions were made with Sebrina and are dated.
+This file describes how the harness is built and why. Decisions were made with Sebrina and are dated. The full
+history, with the debrief line behind each fix, is in `docs/JOURNAL.md`.
 
-## Transport: relay first, HTTPS as fallback (15 Dec)
+## The front door (`harness/frontdoor.py`, `harness/relay.py`)
 
-The harness runs on a laptop with no public address. The relay lets it connect out to Sim Hours, so no tunnel is needed. HTTPS with Standard Webhooks signatures is implemented too, and both are tested. Only Sim Hours calls the front door. Over HTTPS, every call must carry a valid signature. Over the relay, the relay key proves the connection. There is no chat surface.
+- **Transport.** The harness runs on a laptop with no public address, so it connects out to Sim Hours through the
+  relay. Three workers poll `endpoint_inbox_next`, acknowledge each item, and serve it in its own task. HTTPS
+  with Standard Webhooks signatures is built and tested as a fallback (`harness/signature.py`).
+- **Exactly once.** `deliver` claims each `request_id` in SQLite before any work. A repeat gets the stored
+  answer. A copy that arrives while the first is still running waits for that first one.
+- **Answer in time (17 Dec).** If the app has not finished within 25 s, the front door answers `deferred` and the
+  work continues once in the background. Halden run 4 showed that the relay's queue time counts against the
+  deadline: every ticket answered after 50 s was late.
+- **Webhooks.** `approval.decided` and `refund.settled` are deduplicated on webhook id and on event id, scoped to
+  the product. Sim Hours reuses ids such as `ap_1` across runs, and run 2 lost its approvals because the scope
+  was global.
 
-## Identity: a GitHub App on the `sebrina-factory` org (15 Dec)
+## Discovery and the mold (`harness/discovery.py`, `harness/mold.py`)
 
-The harness creates one repo per product, plus a separate private `<product>-checks` repo for the examiner. It opens an issue for each stage and commits as the App's bot user. The App's private key lives outside the repo. No personal credential is inside the harness.
+- **Discovery.** It reads the brief (`view`) and the policy pages, asks each person a fixed set of questions, then
+  asks a model for follow-ups where answers left a gap (at most 12). Every question and answer goes to
+  `conversations/<order>.jsonl`.
+- **The mold.** A model writes the mold: the client's rules as `{id, when, then, source}`, the approval limit and
+  channel, hand-off cases and scheduled jobs. Each rule names its source: `ask:<person>#<question number>`,
+  `policy:<page> <id>`, `order` or `brief`. Doubts go to `open_questions`. Values the harness picks itself
+  (for example the 25 s answer limit) live in code, not in the mold. Marking them in the mold is a known gap
+  (`CLAIMS.md`).
 
-## Builder: our own stage loop instead of mini-swe-agent or OpenCode (16 Dec)
+## Stages, routing and why (`harness/build.py`, `harness/llm.py`)
 
-The T4 plan was to compare mini-swe-agent with OpenCode. Both drive a Unix shell for their tool calls, and the harness runs on Windows. So the builder is a small file-writing loop: the model writes one function, the harness runs the examiner's checks, and the failure messages (never the test code) go back to the model, for up to 3 tries. This loop is named `vdh-stage-loop` in `describe` and in the ledger.
+| Role | Model | Why |
+| --- | --- | --- |
+| discovery, mold, builder | Gemini 3.5 Flash-Lite | Fast enough for the build phase. 3.8 Flash took 236.7 s for one mold (16 Dec) |
+| builder, third try | Gemini 3.1 Flash-Lite | A second free quota |
+| examiner | Groq gpt-oss-120b | A different provider from the builder, so the checks are independent |
+| app at run time | Gemini 3.1 Flash-Lite, falling back to Gemma 4 31B | Fast and cheap for one plan per ticket |
 
-## Separation of builder and examiner
+All models run on free tiers with our own keys. A role set to `simhours:<model>` uses the Sim Hours model service
+instead, for a sandbox. The build path works like this:
+1. A model turns the mold into up to 8 small helper contracts.
+2. For each contract, the examiner writes pytest checks and the builder writes the function, with up to 3 tries.
+   The builder sees only the failing lines.
+3. Each stage gets its own GitHub issue and commit, and its own ledger line.
 
-The examiner is a different model from a different provider (Groq gpt-oss-120b). Its checks go to a repo the builder never sees. The builder only learns which check failed and why. A function goes into the app only if every check passes. That's the gate.
+## Where the checks live, and the gate
 
-## The app: a decision engine with hard guardrails in code
+- **Separate repository.** The examiner's checks go to `<product>-checks`, a separate repository the builder never
+  reads. The product repository holds no test files, and `tests/test_standin.py` asserts this.
+- **The gate.** A helper enters `app/rules.py` only if its checks pass. Before release, the checks for every
+  passed helper run once more with all helpers together.
+- **Planted bugs (17 Dec, `harness/mutants.py`).** After each release, the harness makes small wrong copies of
+  every released helper, for example `<=` to `<` or 30 to 31. It runs that helper's checks on each copy and
+  records which ones were caught, in `mutants/<version>.json` in the checks repository and in the ledger.
+- **Runtime checks in the app (`app/guard.py`).** These sit on top of the gate.
+  - Code computes days since delivery and the customer's return history.
+  - A plan that breaks a rule (refund past the window, a gift, final sale, an open dispute, too many returns) goes
+    back to the model once. If it still breaks the rule, code removes the money and hands the ticket to a person.
+  - A plan whose words say money moves but which has no money action is sent back once.
+  - Customer text is passed as untrusted data.
 
-For each ticket, the app gathers facts in code and asks the model for one structured plan. It runs only the parts of the plan that code allows:
-- **Approval limit:** money above the mold's limit becomes an approval request. The money moves only after `approval.decided` says approved, and only once.
-- **Idempotency keys:** every call that changes something gets a key made from the ticket, the tool and its arguments. Sim Hours' retries and duplicates therefore change nothing.
-- **Untrusted text:** customer text is marked as untrusted in the prompt, and the plan is checked, never trusted.
-- **Brownouts:** 503s are retried with back-off.
-- **Arithmetic:** the model must use the tested helper functions (`app/rules.py`) for every calculation.
+## Deployment and the traffic channel (`harness/traffic.py`)
 
-## Models (decision T5, 15 Dec; free tiers, our own keys)
+- **Versions.** Each version of a product runs as its own process with its own port. The traffic channel forwards
+  each delivery to the live version and records `served_by_version`.
+- **Switching.** A new version starts beside the old one and goes live only after its `/health` answers with its
+  version number. The old version drains its in-flight work before it stops.
+- **Restarts.** App data, such as pending approvals and handled tickets, is one SQLite file shared by all versions,
+  so a switch loses nothing.
 
-| Role | Model | Fallback |
-|---|---|---|
-| discovery, mold | Gemini 3.8 Flash | Gemini 3.5 Flash Lite |
-| builder | Gemini 3.5 Flash Lite | Gemini 3.1 Flash Lite |
-| examiner | Groq openai/gpt-oss-120b | Gemini 3.1 Flash Lite |
-| app at run time | Gemini 3.1 Flash Lite | Gemma 4 31B |
+## How a change goes live (`harness/orders.py`, `change`)
+
+1. **Hold.** Tickets that arrive during the change wait, at most 60 s, so the new version answers them.
+2. **Rule, word for word.** Code adds the client's words as a rule at once, and reads a dollar limit such as
+   "$150" into the approval limit.
+3. **Model edits.** A model has 25 s to write precise rule edits. Old rules are never deleted, and a touched rule
+   keeps a note to follow the change where the two differ. Run 1 lost its late-return rule when a change deleted it.
+4. **Release.** The new mold is committed as version x.(y+1).0, started beside the old version, switched live and
+   reported with `report_change_live` and its commit.
+
+The tested helpers are not rebuilt for a change. A known gap is that the change is not yet tested against
+before-and-after cases before the switch (`CLAIMS.md`).
 
 ## Records (Final 3 evidence)
 
-- `conversations/<order>.jsonl`: every question and answer.
-- `ledger/<product>.jsonl`: every stage, with model, tokens, time, outcome, commit and issue.
-- `deliveries/<run>.jsonl` and `webhooks/<run>.jsonl`: every delivery and event, with the version that served it.
-- `orders/<order>.json`: what Sim Hours sent, with tokens hidden.
+| Folder | One line per |
+| --- | --- |
+| `conversations/` | question |
+| `ledger/` | stage, with model, tokens, seconds, outcome, commit and issue; since 17 Dec also `release` and `planted-bugs` |
+| `deliveries/` | delivery, with request id, version, status and latency |
+| `webhooks/` | event |
 
-## Change orders (v5.4)
+`python -m harness.report` turns these into the tables in `RESULTS.md`.
 
-A change order goes live in seconds, not minutes. The client's words become a rule at once (source
-`change:<order>`), code reads a "$150"-style approval limit from the text, and the model gets 25 seconds to
-turn the text into precise rule edits. The new mold is committed, the new version starts beside the old
-one, traffic switches, and then `report_change_live` is sent. The tested helpers are not rebuilt. Tickets
-that arrive while a change is being applied wait for it (at most 60 s), so they follow the new rules.
-Why: in contract-check run 1 the shift ended about 90 seconds after the change order, while a full
-rebuild takes minutes.
+## People in the loop
+
+Agents write and check the code, and no person reviews it. A person still approves every refund above the
+client's limit, and every case the rules hand off (injury, legal threat, dispute, repeated returns) goes to a
+person. Those are the decisions a wrong answer cannot take back.

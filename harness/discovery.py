@@ -81,6 +81,23 @@ TOPIC_QUESTIONS: dict[str, list[str]] = {
     ],
 }
 
+# Questions that come from the world's own tools, for services a returns desk did not have (pantry stand-in,
+# 17 Dec: with Halden's topic questions alone, nobody was asked about subscription swaps or address changes).
+# Each goes to the person whose role fits first, else to everyone in turn until one answers.
+TOOL_QUESTIONS: list[tuple[str, tuple[str, ...], str]] = [
+    ("subscription_", ("kitchen", "operations", "support"),
+     "When a customer asks to skip, pause, cancel or swap a subscription, what exactly should the software do, "
+     "how do cut-offs change that, and what must it never do?"),
+    ("update_address", ("support", "operations", "kitchen"),
+     "When a customer asks to change a delivery address, what should the software do, when is it too late, "
+     "and who should be told, in which channel and with what details?"),
+    ("kitchen_", ("kitchen", "operations"),
+     "When a kitchen or packing report lists problems with an order, what should the software do for the "
+     "customer, how does it avoid doing it twice, and where does it report?"),
+]
+EVERYONE_QUESTION = ("Which rules in your own area must the software follow that are not written on the policy "
+                     "page? Please give exact numbers, channels and exceptions.")
+
 ROLE_WORDS = {
     "operations": ("operation", "head", "owner", "ceo", "manager", "director"),
     "finance": ("finance", "account", "billing", "payment", "controller", "cfo"),
@@ -101,6 +118,9 @@ class Discovery:
     tools: list[str] = field(default_factory=list)
     request_text: str = ""   # what the client asked for in submit_order: the first source of every mold
     client_name: str = ""
+    # Model replies used during discovery, so the ledger line carries their tokens (Halden run 4's ledger showed
+    # 0 tokens for discovery although the follow-up questions came from a model: a figure that did not add up).
+    replies: list[Any] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         return {"order_id": self.order_id, "product_id": self.product_id, "client_name": self.client_name,
@@ -179,12 +199,23 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
         for q in qs[:ROUND1_PER_PERSON]:
             await iv.ask(pid, q)
 
+    # Round 1b: one open question per person, then questions from tools a returns desk did not have.
+    for p in people:
+        if p.get("id"):
+            await iv.ask(p["id"], EVERYONE_QUESTION)
+    for prefix, kinds, q in TOOL_QUESTIONS:
+        if not any(prefix in t for t in d.tools):
+            continue
+        fits = [p["id"] for k in kinds for p in people if p.get("id") and k in role_kinds(str(p.get("role", "")))]
+        for pid in (fits[:1] or [p["id"] for p in people if p.get("id")][:1]):
+            await iv.ask(pid, q)
+
     # (Run 2 tried asking for missing rule numbers, "What does rule R8 say?". The people answered "Ask me about
     # a specific one", so that step was removed: it spent 14 questions and found nothing.)
 
     # Round 2: follow-ups where an answer left a gap.
     if use_model and iv.conversation:
-        for pid, q in await _follow_ups(view, d.policies, iv.conversation, people):
+        for pid, q in await _follow_ups(view, d.policies, iv.conversation, people, d.replies):
             await iv.ask(pid, q)
 
     d.conversation = iv.conversation
@@ -269,7 +300,7 @@ async def _read_policies(world: WorldClient) -> list[dict[str, Any]]:
 
 
 async def _follow_ups(view: dict[str, Any], policies: list[dict[str, Any]], conversation: list[dict[str, Any]],
-                      people: list[dict[str, Any]]) -> list[tuple[str, str]]:
+                      people: list[dict[str, Any]], replies: list[Any] | None = None) -> list[tuple[str, str]]:
     ids = [p.get("id") for p in people if p.get("id")]
     prompt = (
         "You are a forward-deployed engineer interviewing a client's staff before building software for them.\n"
@@ -285,6 +316,8 @@ async def _follow_ups(view: dict[str, Any], policies: list[dict[str, Any]], conv
     )
     try:
         reply = await llm.chat("discovery", [{"role": "user", "content": prompt}], json_mode=True)
+        if replies is not None:
+            replies.append(reply)
         data = llm.parse_json(reply.text)
     except llm.LLMError:
         return []

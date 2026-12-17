@@ -5,21 +5,17 @@ client's people know, has coding agents build the app, checks it with tests the
 builders cannot see, runs it, and serves its live traffic through one front door.
 It implements **Factory contract v1** from the Week 2 brief.
 
-> Status, 15 Dec 2026: the front door (relay and HTTPS), Standard Webhooks
-> signatures, the exactly-once delivery path, webhooks to the app
-> (approval.decided, refund.settled), the version traffic (blue-green switch)
-> and the record files are built and tested against the tenx web brief.
-> Discovery questions, the mold, the stage loop with coding agents, the
-> examiner's checks and the gate are next. An order currently stops after
-> reading the world brief (`view`), with a clear "failed" note in `order_status`.
+> Status, 17 Dec 2026: the whole path works end to end in Sim Hours. Halden Trail was run four times, and the
+> submitted run 4 scored 88 against a no-app baseline of 46 (`RESULTS.md`). What is proven, and the known gaps,
+> are in `CLAIMS.md`.
 
-Read next: [DESIGN.md](DESIGN.md) (why it is built this way), [CLAIMS.md](CLAIMS.md) (what we claim and the evidence), [docs/JOURNAL.md](docs/JOURNAL.md) (every step, problem and fix).
+Read next: [DESIGN.md](DESIGN.md) (why it is built this way), [CLAIMS.md](CLAIMS.md) (what we claim and the evidence), [RESULTS.md](RESULTS.md) (scores, cost and time), [RELEASES.md](RELEASES.md) (every release), [docs/JOURNAL.md](docs/JOURNAL.md) (every step, problem and fix).
 
 ## Start it
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e .
 python -m pytest -q                      # all tests should pass
 ```
 
@@ -69,16 +65,36 @@ Sim Hours ──approval.decided / refund.settled webhook──▶ checked, acte
 | `harness/traffic.py` | Starts app versions, health checks, blue-green switch, forwards deliveries |
 | `harness/records.py` | Writes `deliveries/`, `webhooks/`, `ledger/`, `conversations/` as things happen |
 | `harness/world.py` | Client for the world's MCP tools (brief, questions, services) |
-| `harness/orders.py` | What happens to an order after it is accepted |
+| `harness/orders.py` | What happens to an order after it is accepted: discovery, mold, build, release, change orders |
+| `harness/discovery.py`, `harness/mold.py` | Questions to the client's people; the mold (the client's rules as data) |
+| `harness/build.py` | Stage loop: contracts, examiner checks (separate repository), builder, gate |
+| `harness/mutants.py` | Planted bugs after each release: which wrong copies of a helper its checks catch |
+| `harness/llm.py` | One model client for every role (Gemini, Groq, or the Sim Hours model service) |
+| `harness/github.py` | The GitHub App: product and checks repositories, issues, commits as the App's bot |
+| `harness/report.py` | Prints the RESULTS.md tables from `ledger/` and `deliveries/` |
+| `harness/templates/app/` | The app every product starts from: decision engine, runtime checks (`guard.py`), helpers |
 | `standin/` | **Test tool only**: our stand-in for Sim Hours and the Halden world, written from the brief |
 | `tests/` | Contract, signature, exactly-once, webhook, relay, blue-green and stand-in tests |
 
+## Records
+
+`ledger/`, `conversations/`, `deliveries/` and `webhooks/` are written as things happen, one JSON line per event.
+`docs/evidence/` holds the Sim Hours run and debrief pages for each graded run. To check the figures, run
+`python -m harness.report` and compare its output with `RESULTS.md`.
+
+## Coding harnesses and models (as reported by `describe`)
+
+- Coding harness: `vdh-stage-loop`, our own file-writing stage loop (DESIGN.md says why it is not mini-swe-agent
+  or OpenCode).
+- Models: Gemini 3.5 Flash-Lite (discovery, mold, builder), Gemini 3.1 Flash-Lite (builder's third try, app),
+  Groq openai/gpt-oss-120b (examiner), Gemma 4 31B (app fallback). Set by role in `harness/llm.py`, and each can
+  be overridden with `VDH_MODEL_<ROLE>`.
+
 ## Reused code and credit
 
-- [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT) for the MCP server.
-- [Uvicorn](https://www.uvicorn.org/), [Starlette](https://www.starlette.io/), [HTTPX](https://www.python-httpx.org/).
-- Everything under `harness/`, `standin/` and `tests/` is written for this project.
-
-## Coding harnesses and models
-
-Not registered yet (the stage loop is next). `describe` reports them once they are.
+- [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (MIT) for the MCP server and client.
+- [Uvicorn](https://www.uvicorn.org/), [Starlette](https://www.starlette.io/), [HTTPX](https://www.python-httpx.org/),
+  [PyJWT](https://pyjwt.readthedocs.io/) and [pytest](https://pytest.org/) (the gate runs the examiner's checks with it).
+- **Our own work:** everything under `harness/`, `standin/` and `tests/`, plus the Dockerfile, written for this
+  project with an AI coding assistant. No code was copied from other projects. Every part is covered by the tests
+  in `tests/`.

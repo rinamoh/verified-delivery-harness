@@ -51,6 +51,10 @@ def test_standin_full_order_flow(tmp_path, monkeypatch):
     assert "stage 1 add_cents: passed" in log
     ledger = [json.loads(l) for f in (tmp_path / "records" / "ledger").glob("*.jsonl") for l in f.read_text().splitlines()]
     assert {"discovery", "mold", "plan", "stage:add_cents"} <= {l["stage"] for l in ledger}
+    rel = next(l for l in ledger if l["stage"] == "release")
+    assert rel["commit_sha"] == report["score"]["build_complete"][0]["release"]["commit_sha"]  # release commit is ledgered
+    disc = next(l for l in ledger if l["stage"] == "discovery")
+    assert disc["model"] != "" and disc["input_tokens"] > 0    # the follow-up model call is counted
     # planted bugs: run after the release, recorded in the checks repo and the ledger
     import time
     for _ in range(100):  # it runs in the background after the release
