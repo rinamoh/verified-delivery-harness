@@ -33,7 +33,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.types import Receive, Scope, Send
 
-DATA = json.loads((Path(__file__).parent / "pantryloop_client.json").read_text())
+DATA = json.loads((Path(__file__).parent / "pantryloop_client.json").read_text(encoding="utf-8"))
 
 # Which words in a question unlock which hidden rule (guess; see module doc).
 KEYWORDS = {

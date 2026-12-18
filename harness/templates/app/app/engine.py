@@ -236,6 +236,9 @@ class Engine:
             delivered = _scan(known, lambda k, v: "deliver" in k and isinstance(v, str)
                               and _re.match(r"\d{4}-\d{2}-\d{2}", v))
         now = str(facts.get("virtual_now") or self._now or "")
+        clock = _clock(now)
+        if clock:
+            facts["clock_by_code"] = clock
         days = _days_between(str(delivered or ""), now)
         if days is not None:
             facts["computed_by_code"] = {
@@ -263,6 +266,8 @@ class Engine:
             "Use exact enum values from TOOLS for every argument that has them. Channel names have no '#'.\n"
             f"Virtual time now: {d.get('virtual_now')} (use it for every date rule; never use today's real date).\n"
             "If FACTS.code_check is present, code found these rule breaks in your last plan: fix every one.\n"
+            "FACTS.clock_by_code gives today's weekday and time, worked out by code: use it for every cut-off or "
+            "weekday rule (a request on Monday is before a Wednesday cut-off of the same week).\n"
             "FACTS.computed_by_code.days_since_delivery and delivered_on were worked out by code: use them as given "
             "for every time window and date range. The customer's recent returns are in FACTS (the "
             "customer_returns tool): check them against the hand-to-person rule before any refund.\n"
@@ -510,6 +515,20 @@ class Engine:
         if out.get("status") in ("handled", "deferred"):
             self.store.remember(seed, out, self.version)
         return out
+
+
+def _clock(now: str) -> dict[str, Any] | None:
+    """Weekday, date and time of the virtual clock (practice run, 18 Dec: a Monday 08:00 skip was judged 'after
+    the Wednesday 12:00 cut-off', so the box was not skipped). Given in the clock's own offset; a cut-off in another
+    time zone still needs converting, so the offset is shown."""
+    from datetime import datetime
+    try:
+        t = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    off = t.utcoffset()
+    return {"date": t.date().isoformat(), "weekday": t.strftime("%A"), "time": t.strftime("%H:%M"),
+            "utc_offset": "unknown" if off is None else f"{off.total_seconds() / 3600:+g}h"}
 
 
 def _is_brownout(res: Any) -> bool:

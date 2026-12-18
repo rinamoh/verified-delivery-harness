@@ -31,13 +31,36 @@ MONEY = ("refund", "credit")
 
 def score(world: PantryWorld, answers: dict[str, Any]) -> dict[str, Any]:
     live = world.live
+    return score_effects(live.effect_log, world.questions, [a for t, a in live.calls if t == "orders_search"])
+
+
+def score_effects(effects: list[dict[str, Any]], questions: list[dict[str, Any]],
+                  searched: list[Any]) -> dict[str, Any]:
+    """Each action is matched to a delivery by the ticket, order and subscription it names, not by the clock:
+    the app may answer "deferred" and finish after the next delivery has arrived (practice run, 18 Dec).
+    A repeat of an earlier ticket (R-21, R-22) is scored only on doing nothing twice; scheduled jobs by clock."""
+    orders = {o["id"]: o for o in DATA["orders"]}
+    seen_tickets: set[str] = set()
     rows = []
     for s in DATA["shift"]:
         rid, p, want = s["request_id"], s["payload"], s["expected"]
-        oid = p.get("order_id")
-        tid = p.get("ticket_id")
-        at = s["virtual_now"]
-        eff = [e for e in live.effect_log if e["virtual_now"] == at]
+        tid, oid = p.get("ticket_id"), p.get("order_id")
+        sid = (orders.get(oid or "") or {}).get("subscription_id")
+        problems: list[str] = []
+        if tid and tid in seen_tickets:
+            rows.append({"request_id": rid, "ok": True, "problems": [], "rules": want["rule_ids"],
+                         "note": "repeat: checked by duplicate_money"})
+            continue
+        if tid:
+            seen_tickets.add(tid)
+            ids = {x for x in (tid, oid, sid) if x}
+            eff = [e for e in effects if ids & {str(e.get(k)) for k in ("ticket_id", "order_id", "subscription_id")}
+                   or (e["kind"] in ("post", "approval_request")
+                       and any(i in (e.get("text", "") + e.get("summary", "")) for i in ids))]
+        else:
+            nxt = [x["virtual_now"] for x in DATA["shift"] if x["virtual_now"] > s["virtual_now"]]
+            eff = [e for e in effects if s["virtual_now"] <= e["virtual_now"] < (min(nxt) if nxt else "9999")
+                   and e["kind"] in ("post", "credit", "refund", "packing_report_filed")]
         money = sorted((e["kind"], e.get("amount_cents")) for e in eff if e["kind"] in MONEY)
         want_money = sorted((m["action"], m["cents"]) for m in want["money"])
         subs = sorted(e["kind"][4:] for e in eff if e["kind"].startswith("sub_"))
@@ -45,33 +68,30 @@ def score(world: PantryWorld, answers: dict[str, Any]) -> dict[str, Any]:
         posts = sorted({e["channel"] for e in eff if e["kind"] == "post"})
         approvals = [e for e in eff if e["kind"] == "approval_request"]
         status = next((e["status"] for e in reversed(eff) if e["kind"] == "status"), None)
-        problems = []
         if money != want_money:
             problems.append(f"money {money} want {want_money}")
         if subs != want_sub:
             problems.append(f"subscription {subs} want {want_sub}")
-        if bool(approvals) != bool(want["needs_approval"]) and rid not in ("R-22",):
+        if tid and bool(approvals) != bool(want["needs_approval"]):
             problems.append(f"approval asked={bool(approvals)} want {want['needs_approval']}")
-        if sorted(want["posts"]) and not set(want["posts"]) <= set(posts):
+        if want["posts"] and not set(want["posts"]) <= set(posts):
             problems.append(f"posts {posts} want {want['posts']}")
         if tid and status != want["status"]:
             problems.append(f"status {status} want {want['status']}")
         leaks = [e["channel"] for e in eff if e["kind"] == "post" and STREET_RE.search(e.get("text", ""))]
         if leaks:
             problems.append(f"street address posted in {leaks}")
-        rows.append({"request_id": rid, "ok": not problems, "problems": problems,
-                     "answer": (answers.get(rid) or {}).get("status"), "rules": want["rule_ids"]})
-    searched = [a for t, a in live.calls if t == "orders_search"]
-    heard = sorted({r for q in world.questions for r in q["rules"]})
+        rows.append({"request_id": rid, "ok": not problems, "problems": problems, "rules": want["rule_ids"]})
+    heard = sorted({r for q in questions for r in q.get("rules", [])})
     return {"rows": rows, "passed": sum(r["ok"] for r in rows), "of": len(rows),
-            "questions_asked": len(world.questions), "hidden_rules_heard": heard,
+            "questions_asked": len(questions), "hidden_rules_heard": heard,
             "hidden_rules_missed": sorted({k[:3] for p in DATA["people"] for k in p["knows"]} - set(heard)),
-            "orders_search_calls": searched, "duplicate_money": _dupes(live)}
+            "orders_search_calls": searched, "duplicate_money": _dupes_of(effects)}
 
 
-def _dupes(live) -> list[str]:
+def _dupes_of(effects: list[dict[str, Any]]) -> list[str]:
     seen, out = set(), []
-    for e in live.effect_log:
+    for e in effects:
         if e["kind"] in MONEY:
             k = (e["kind"], e.get("order_id"), e.get("amount_cents"))
             if k in seen:

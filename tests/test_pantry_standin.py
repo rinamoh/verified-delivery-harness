@@ -37,3 +37,6 @@ def test_pantry_standin_code_paths(tmp_path, monkeypatch):
     asked = " ".join(q["question"] for q in report["questions"])
     assert "subscription" in asked and "delivery address" in asked and "packing report" in asked
     assert not report["score"]["orders_search_calls"] and not report["score"]["duplicate_money"]
+    # policy pages inside the {ok, data} answer are read and reach the discovery record
+    disc = next((tmp_path / "work" / "products").glob("*/repo/docs/discovery.json")).read_text(encoding="utf-8")
+    assert "A customer may request a refund" in disc

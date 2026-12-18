@@ -1,0 +1,58 @@
+"""Policy pages are found inside the {ok, data, ...} answer (all four Halden runs called policy_list and never
+policy_read), and returns-desk questions are kept only for a client who talks about returns."""
+from __future__ import annotations
+
+import asyncio
+
+from harness import discovery
+from harness.world import WorldError
+
+
+class FakeWorld:
+    def __init__(self, listed):
+        self.listed = listed
+        self.read: list[dict] = []
+
+    async def call(self, tool, args=None):
+        if tool == "policy_list":
+            return self.listed
+        if tool == "policy_read":
+            if "policy_id" not in (args or {}):
+                raise WorldError("invalid args")
+            self.read.append(args)
+            return {"ok": True, "data": {"text": f"page {args['policy_id']}"}, "error": None, "grade": None}
+        raise WorldError(tool)
+
+
+def test_policy_pages_inside_the_envelope_are_read():
+    w = FakeWorld({"ok": True, "data": {"policies": [{"policy_id": "P1"}, {"policy_id": "P2"}]},
+                   "error": None, "grade": None})
+    pages = asyncio.run(discovery._read_policies(w))
+    assert [p["id"] for p in pages] == ["P1", "P2"] and len(w.read) == 2
+
+
+def test_policy_list_shapes():
+    assert discovery._list_in([1, 2]) == [1, 2]
+    assert discovery._list_in({"policies": ["a"]}) == ["a"]
+    assert discovery._list_in({"ok": True, "data": ["a", "b"]}) == ["a", "b"]
+    assert discovery._list_in({"ok": True, "data": {"pages": [{"id": "x"}]}}) == [{"id": "x"}]
+    assert discovery._list_in({"ok": False, "data": None}) == []
+
+
+def test_returns_questions_only_for_a_returns_client():
+    support = discovery.TOPIC_QUESTIONS["support"]
+    kept = [q for q in support if q not in discovery.RETURNS_ONLY]
+    assert len(kept) == 2 and any("replies" in q for q in kept) and any("order number" in q for q in kept)
+
+
+def test_clock_by_code_gives_the_weekday():
+    from harness.templates.app.app.engine import _clock
+    c = _clock("2026-12-21T08:00:00-05:00")
+    assert c == {"date": "2026-12-21", "weekday": "Monday", "time": "08:00", "utc_offset": "-5h"}
+    assert _clock("2026-12-21T08:00:00Z")["utc_offset"] == "+0h" and _clock("not a time") is None
+
+
+def test_mold_example_names_no_real_person():
+    from harness import mold
+    text = str(mold.SCHEMA_HINT)
+    assert "rosa" not in text and "tomas" not in text

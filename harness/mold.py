@@ -6,7 +6,7 @@ and the interview into numbered rules, each with where it came from, so that:
   - the examiner writes checks from it (kept away from the builders),
   - the deployed app reads it at run time (limits, channels, reply style),
   - a change order is applied by editing the mold and rebuilding, not by patching code by hand.
-Every rule cites its source ("policy:returns R5", "ask:tomas#3", "brief"); a rule with no source is not allowed,
+Every rule cites its source ("policy:returns R5", "ask:<persona_id>#3", "brief"); a rule with no source is not allowed,
 because Final 3 scores a figure with no file as 0.
 
 The model writes the first draft (role "mold"); code then checks it: required fields present, every
@@ -30,11 +30,11 @@ SCHEMA_HINT = {
     "currency": "USD | EUR | CAD ...",
     "amounts_in": "cents | units (how the world's tools take money amounts)",
     "approval": {"limit_cents": 25000, "limit_inclusive": False, "channel": "refund-approvals",
-                 "source": "ask:tomas#2"},
+                 "source": "ask:<persona_id>#<n>"},
     "rules": [{"id": "R1", "title": "Return window", "when": "condition in plain words",
                "then": "what the software does", "numbers": {"window_days": 30},
                "source": "policy:returns R1"}],
-    "handoff": [{"when": "injury or safety incident", "source": "ask:rosa#2"}],
+    "handoff": [{"when": "injury or safety incident", "source": "ask:<persona_id>#<n>"}],
     "missing_info": {"then": "ask the customer, take no other action", "source": "..."},
     "reply_style": {"rules": ["plain and short", "name the clause"], "sign_off": "Support", "source": "..."},
     "deliveries": [{"kind": "ticket.created", "payload": ["ticket_id", "order_id"],

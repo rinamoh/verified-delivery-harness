@@ -81,6 +81,14 @@ TOPIC_QUESTIONS: dict[str, list[str]] = {
     ],
 }
 
+# Support questions that only make sense for a returns desk (Halden). Kept for a client whose brief talks about
+# returns; skipped otherwise, so the questions go to follow-ups instead.
+RETURNS_ONLY = set(TOPIC_QUESTIONS["support"][0:2] + TOPIC_QUESTIONS["support"][4:])
+OWN_RULES_WALKTHROUGH = ("Please walk me through each kind of request customers send you, and the exact rule for "
+                         "each: time windows, limits, who gets what, and exceptions.")
+PROBLEM_WITH_DELIVERY = ("When a customer says something they received was missing, damaged, spoiled or wrong, "
+                         "what should the software do, what proof is needed, and what does the customer get?")
+
 # Questions that come from the world's own tools, for services a returns desk did not have (pantry stand-in,
 # 17 Dec: with Halden's topic questions alone, nobody was asked about subscription swaps or address changes).
 # Each goes to the person whose role fits first, else to everyone in turn until one answers.
@@ -187,6 +195,9 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
     if "policy_list" in d.tools:
         d.policies = await _read_policies(world)
 
+    # Returns questions only for a client who talks about returns (Larkspur preview, 18 Dec: its customer care
+    # lead would have spent 8 of round 1's questions on kits, worn items and return windows of a box desk).
+    returns_desk = "return" in (json.dumps(view, ensure_ascii=False) + " " + d.request_text).lower()
     iv = Interviewer(world, records, d.order_id, d.product_id, use_model=use_model)
     # Round 1: suggested questions first (Sim Hours wrote them for a reason), then our topic questions.
     for p in people:
@@ -195,7 +206,9 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
             continue
         qs = list(p.get("suggested_questions") or [])
         for kind in role_kinds(str(p.get("role", ""))):
-            qs += TOPIC_QUESTIONS[kind]
+            qs += [q for q in TOPIC_QUESTIONS[kind] if returns_desk or q not in RETURNS_ONLY]
+            if kind == "support" and not returns_desk:
+                qs += [OWN_RULES_WALKTHROUGH, PROBLEM_WITH_DELIVERY]
         for q in qs[:ROUND1_PER_PERSON]:
             await iv.ask(pid, q)
 
@@ -276,27 +289,47 @@ def _people(view: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _read_policies(world: WorldClient) -> list[dict[str, Any]]:
+    """Every policy page, read on the practice copy. World tools answer {ok, data, error, grade}, so the list is
+    looked for inside "data" too. Before this, the list was looked for only at the top: all four Halden runs
+    called policy_list once and never policy_read (run records), so no rule in the mold came from a policy page."""
     out: list[dict[str, Any]] = []
     try:
         listed = await world.call("policy_list")
     except WorldError:
         return out
-    items = listed.get("policies") if isinstance(listed, dict) else listed
-    for item in items or []:
+    items = _list_in(listed)
+    for item in items[:30]:
         if isinstance(item, dict):
-            pid = item.get("id") or item.get("policy_id") or item.get("slug") or item.get("name")
+            pid = (item.get("id") or item.get("policy_id") or item.get("page_id") or item.get("slug")
+                   or item.get("name") or item.get("title"))
         else:
             pid = item
         if not pid:
             continue
-        for arg in ("policy_id", "id", "slug"):
+        for arg in ("policy_id", "id", "slug", "page_id", "name"):
             try:
                 page = await world.call("policy_read", {arg: pid})
-                out.append({"id": pid, "page": page})
-                break
             except WorldError:
                 continue
+            if isinstance(page, dict) and page.get("ok") is False:
+                continue
+            out.append({"id": pid, "page": page})
+            break
     return out
+
+
+def _list_in(x: Any, depth: int = 0) -> list[Any]:
+    """The first list of pages in a policy_list answer: the answer itself, or under data/policies/pages/items."""
+    if isinstance(x, list):
+        return x
+    if not isinstance(x, dict) or depth > 3:
+        return []
+    for key in ("policies", "pages", "items", "results", "documents", "docs"):
+        if isinstance(x.get(key), list):
+            return x[key]
+    if "data" in x:
+        return _list_in(x["data"], depth + 1)
+    return []
 
 
 async def _follow_ups(view: dict[str, Any], policies: list[dict[str, Any]], conversation: list[dict[str, Any]],

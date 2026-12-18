@@ -55,3 +55,13 @@ def echo_command() -> list[str]:
 
 def echo_env(count_file: Path, delay_s: float = 0.0) -> dict[str, str]:
     return {"ECHO_COUNT_FILE": str(count_file), "ECHO_DELAY_S": str(delay_s), "PYTHONPATH": str(ROOT)}
+
+
+@__import__("pytest").fixture(autouse=True)
+def _no_real_github(monkeypatch):
+    """Tests never reach GitHub. OrderPipeline(github=None) sets GitHub up from the environment by itself, and
+    .env is loaded into it, so on Sebrina's laptop each test run made real pantryloop-* repos in the org (18 Dec)."""
+    from harness import github
+    monkeypatch.setattr(github.GitHubApp, "from_env", classmethod(lambda cls: None))
+    for k in [k for k in __import__("os").environ if k.startswith("VDH_GITHUB_")]:
+        monkeypatch.delenv(k)
