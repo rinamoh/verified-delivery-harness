@@ -22,6 +22,10 @@ history, with the debrief line behind each fix, is in `docs/JOURNAL.md`.
 - **Discovery.** It reads the brief (`view`) and the policy pages, asks each person a fixed set of questions, then
   asks a model for follow-ups where answers left a gap (at most 12). Every question and answer goes to
   `conversations/<order>.jsonl`.
+- **Questions fit the client (19 Dec).** Policy pages are read from inside the world's `{ok, data}` answer
+  (`_list_in`). Every person gets one open question. Questions are added from the tool names, for example
+  subscription, address or kitchen tools, each to the person whose role fits. Returns questions are asked only when
+  the brief or the request talks about returns (`RETURNS_ONLY`).
 - **The mold.** A model writes the mold: the client's rules as `{id, when, then, source}`, the approval limit and
   channel, hand-off cases and scheduled jobs. Each rule names its source: `ask:<person>#<question number>`,
   `policy:<page> <id>`, `order` or `brief`. Doubts go to `open_questions`. Values the harness picks itself
@@ -59,6 +63,13 @@ instead, for a sandbox. The build path works like this:
     back to the model once. If it still breaks the rule, code removes the money and hands the ticket to a person.
   - A plan whose words say money moves but which has no money action is sent back once.
   - Customer text is passed as untrusted data.
+- **Facts by code before the plan (19 Dec, `app/engine.py`).**
+  - Code reads the order's linked records through `get` tools whose arguments it already has, plus `get` tools
+    with no arguments (for example cut-offs), at most 4 calls, never `search`.
+  - Code works out the date, weekday and time of the virtual clock (`clock_by_code`), so cut-off rules do not
+    depend on the model's arithmetic.
+  - A world answer of `{ok: false}` that says 503 or "try again" is retried like a timeout, up to 4 times with
+    doubling waits.
 
 ## Deployment and the traffic channel (`harness/traffic.py`)
 

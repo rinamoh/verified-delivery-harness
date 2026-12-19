@@ -56,6 +56,20 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
     not listed in the mold as defaults.
 12. **The container image (Final 2) was built and run through a full practice shift locally only.** The sandbox
     run was cancelled, so it never ran in Sim Hours.
+13. **No graded Larkspur result yet, because of Sim Hours outages.** The 18 Dec run opened at 15:02 and closed at
+    18:29 EAT with 24 events. The 19 Dec run (opened 14:03 EAT) stopped at 14 events while the relay answered
+    503 "server is busy" (`relay/items.jsonl`). Both are kept as records, not scored.
+14. **The practice world was written by us, from the preview.** `standin/pantryloop_client.json` was drafted with
+    a chat model from the Larkspur preview. Its people, rules and answer key are guesses, so a practice score is a
+    clue, never a measure.
+15. **Local test runs once created real GitHub repositories.** `OrderPipeline(github=None)` read the App key from
+    the environment. Fixed on 19 Dec (`tests/conftest.py`, `tests/test_no_github.py`); the stray `pantryloop-*`
+    repositories were made by tests, not by a client order.
+16. **Scheduled jobs cannot move money.** The guard removes money actions from a scheduled job, so a job like a
+    packing report cannot issue credits. In practice a job's post still said "credits issued". Not fixed: not
+    seen in Sim Hours.
+17. **Rules missing from the mold are not caught.** In practice a refund went out past a 14-day window and a gift
+    rule was missed, because the mold had no rule for them. The guard checks only rules the mold holds.
 
 ## Note to a client
 

@@ -362,6 +362,31 @@ After reading the web brief's ten worked examples (E1-E10, with expected results
 - ticket and order are read at the same time (run 3 timings: world calls averaged 3 to 4 s, up to 25 s).
 - test_guard_on_the_briefs_ten_examples checks the guard against E1, E3, E4, E5, E7, E10.
 
+## 17. Thu 17 to Sat 19 Dec: getting ready for a different client (Larkspur Pantry)
+
+The Larkspur preview showed a meal-box subscription client, not a returns desk: skips, pauses, address changes,
+meal swaps, missing items, kitchen cut-offs and a Monday packing report. Halden's fixed questions and checks would
+not fit. With no practice slot in Sim Hours, we wrote a pretend pantry client from the preview (`standin/`) and
+ran the harness against it with the real models. It is practice only: the client, its rules and its answer key are
+our guesses.
+
+What we changed, each with its reason (full table in `RESULTS.md`):
+- thu-3: retry a 503 that arrives inside `{ok: false}`; read linked records and cut-off tools by code; one open
+  question for every person and questions built from the tool names.
+- thu-4: read the policy pages (all 4 Halden runs listed them and never read them); returns questions only for a
+  client that talks about returns.
+- fri-1: code works out the weekday (practice: a Monday skip judged after a Wednesday cut-off); the mold example no
+  longer names a person (practice mold cited `ask:rosa`).
+- Tests: read files as UTF-8 (a Windows failure), and never reach GitHub (local test runs had created stray
+  `pantryloop-*` repositories).
+
+What we did not change, because only the practice world showed it: a refund past a window with no rule in the mold,
+a scheduled job that said "credits issued" after code removed the credits, and a missed gift rule.
+
+The Larkspur runs: on 18 Dec a run was lost to a Sim Hours outage (24 events). On 19 Dec a run opened at 14:03 EAT
+and stopped at 14 events while the relay answered 503. Sim Hours raised the limit to 9 attempts. We kept the
+harness running, reported the run, and made no code change during the outage.
+
 ## Lessons
 
 - Read the real data shape before writing the parser. One wrong level (`view` instead of `view.data`) cost
@@ -370,3 +395,5 @@ After reading the web brief's ten worked examples (E1-E10, with expected results
 - Use the tool's own enum values. Never guess a status word.
 - Speed is a feature: a change order is graded within seconds, so it can't wait for a full rebuild.
 - Free practice runs are worth it. Run 1 cost nothing and found five bugs before any graded run.
+- Test against a pretend client before a new client, but never treat its answer key as the truth.
+- Tests must never touch real accounts. One missing guard made real repositories on every test run.

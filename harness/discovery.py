@@ -23,9 +23,16 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
+
 from . import llm
 from .records import Records
 from .world import WorldClient, WorldError
+
+# A world call that fails or answers too slowly costs one answer, never the whole order. Larkspur, 19 Dec: one
+# ask_person hit httpx.ReadTimeout during Sim Hours' 503s at 14:05 EAT, only WorldError was caught, and the order
+# was marked failed in the interview stage (orders table: "failed, interview, ReadTimeout").
+SKIP = (WorldError, httpx.TimeoutException)
 
 QUESTION_MAX_CHARS = 500
 QUESTIONS_PER_ORDER = 60
@@ -168,8 +175,8 @@ class Interviewer:
         t = time.time()
         try:
             res = await self.world.call("ask_person", {"persona_id": person_id, "question": q})
-        except WorldError as e:
-            res = {"error": str(e)[:300]}
+        except SKIP as e:
+            res = {"error": f"{type(e).__name__}: {e}"[:300]}
         answer = res.get("answer") if isinstance(res, dict) and "answer" in res else res
         answer_text = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)
         entry = {"persona_id": person_id, "question": q, "answer": answer_text}
@@ -190,7 +197,7 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
     try:
         listed = await world._rpc("tools/list", {})
         d.tools = sorted(t["name"] for t in (listed or {}).get("tools", []))
-    except WorldError:
+    except SKIP:
         pass
     if "policy_list" in d.tools:
         d.policies = await _read_policies(world)
@@ -295,7 +302,7 @@ async def _read_policies(world: WorldClient) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     try:
         listed = await world.call("policy_list")
-    except WorldError:
+    except SKIP:
         return out
     items = _list_in(listed)
     for item in items[:30]:
@@ -309,7 +316,7 @@ async def _read_policies(world: WorldClient) -> list[dict[str, Any]]:
         for arg in ("policy_id", "id", "slug", "page_id", "name"):
             try:
                 page = await world.call("policy_read", {arg: pid})
-            except WorldError:
+            except SKIP:
                 continue
             if isinstance(page, dict) and page.get("ok") is False:
                 continue

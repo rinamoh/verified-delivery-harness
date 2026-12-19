@@ -28,7 +28,28 @@ What changed between runs, with the proof for each change, is in `docs/JOURNAL.m
 | 16 Dec | The examiner is Groq gpt-oss-120b, a different provider from the builder (`ROLES["examiner"]`) | Checks must not come from the model that writes the code (brief: holdouts) | Every Halden run left out at least one helper that failed the examiner's checks: 2 of 5, 5 of 5, 2 of 7, 3 of 8 (ledger "build stage" lines below) |
 | 16 Dec | A builder's third try goes to Gemini 3.1 Flash-Lite (`builder_fallback`) | A second model with its own free quota | **No measured gain.** Every helper that passed did so on try 1 or 2. No third try passed in any Halden run (ledger notes "N tries") |
 | 16 Dec | App plans: a non-JSON answer is asked again with short timeouts, 30 s then 20 s (`app/engine.py`, `_plan_once`) | Run 1, TK-128: "model answer is not JSON", answered after 184,122 ms (`deliveries/01a27f23-….jsonl`) | Longest answer fell from 184,122 ms in run 1 to 83,865, 67,003 and 77,514 ms in runs 2 to 4 (table below) |
-| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Not measured yet: no graded run since. It will be measured on the Friday run |
+| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Not measured yet: no graded run has finished since. Both Larkspur runs so far were cut short by Sim Hours outages (`CLAIMS.md` gap 13) |
+
+## Changes since Halden run 4 (Thu 17 to Sat 19 Dec)
+
+None of these has been measured in a graded Sim Hours run yet. Where a figure is given, it comes from the
+**practice world**: a pretend pantry client in `standin/` (`pantry_world.py`, `pantry_driver.py`), written from the
+Larkspur preview. It is not Sim Hours, and its answer key gives clues, not graded outcomes (`CLAIMS.md` gap 14).
+
+| Tag | Change (file) | Reason (file) | Measured effect |
+| --- | --- | --- | --- |
+| thu-3 | A world answer of `{ok: false}` whose error says 503, unavailable or "try again" is retried like a timeout (`app/engine.py`, `_is_brownout`) | Sim Hours warned of brownouts; the old code only retried raised errors | Practice: the planted 503 was retried and answered (`tests/test_pantry_standin.py`) |
+| thu-3 | The app reads the order's linked records and the no-argument `get` tools, at most 4 calls, never `search` (`app/engine.py`, `_linked_reads`) | Cut-offs and plans live in subscription and kitchen tools, not on the ticket | Practice only: plans saw the subscription and cut-off |
+| thu-3 | Discovery asks every person one open question, plus questions built from the tool names (subscription, address, kitchen) (`harness/discovery.py`, `EVERYONE_QUESTION`, `TOOL_QUESTIONS`) | The fixed questions were written for a returns desk (Halden) | Practice only |
+| thu-4 | Policy pages are read from inside the `{ok, data}` answer (`harness/discovery.py`, `_list_in`) | All 4 Halden runs called `policy_list` and never `policy_read` (`conversations/halden-order-1.jsonl`) | `tests/test_discovery_policies.py` |
+| thu-4 | Returns questions are asked only when the brief or the request talks about returns (`RETURNS_ONLY`) | A pantry client has no returns desk; those questions wasted the people's answers | `tests/test_discovery_policies.py` |
+| fri-1 | Code works out the weekday and time of the virtual clock and gives them to the plan (`app/engine.py`, `_clock`, `facts["clock_by_code"]`) | Practice: a Monday skip was judged to be after a Wednesday cut-off | `tests/test_discovery_policies.py` |
+| fri-1 | The mold prompt's example source is `ask:<persona_id>#<n>` (`harness/mold.py`, `SCHEMA_HINT`) | Practice: the mold cited `ask:rosa`, a name copied from the old example, not a real person | `tests/test_discovery_policies.py` |
+| fri-1 | Tests and the practice runner never reach GitHub (`tests/conftest.py`, `standin/pantry_practice.py`) | Local test runs created stray `pantryloop-*` repositories (`CLAIMS.md` gap 15) | `tests/test_no_github.py`; 61 tests pass |
+
+Practice findings **not** fixed, because they were not proven outside the practice world: a refund outside the
+14-day window when the mold had no policy rule for it, scheduled jobs whose post said "credits issued" after code
+had removed the credits, and a missed gift rule. They are listed in `CLAIMS.md` gaps 16 and 17.
 
 ## Figures from the records
 

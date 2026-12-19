@@ -56,3 +56,29 @@ def test_mold_example_names_no_real_person():
     from harness import mold
     text = str(mold.SCHEMA_HINT)
     assert "rosa" not in text and "tomas" not in text
+
+
+def test_a_slow_answer_costs_one_question_not_the_order(tmp_path):
+    """Larkspur, 19 Dec: one ask_person hit httpx.ReadTimeout during Sim Hours' 503s and the order failed."""
+    import httpx
+    from harness.records import Records
+
+    class SlowWorld:
+        calls = 0
+
+        async def call(self, tool, args=None):
+            SlowWorld.calls += 1
+            if SlowWorld.calls == 1:
+                raise httpx.ReadTimeout("")
+            return {"ok": True, "data": {"reply": "We sort every customer the same day."}}
+
+    iv = discovery.Interviewer(SlowWorld(), Records(tmp_path), "o-1", "p-1", use_model=False)
+    first = asyncio.run(iv.ask("roisin", "What do you want most?"))
+    second = asyncio.run(iv.ask("declan", "When is the cut-off?"))
+    assert "ReadTimeout" in first and "same day" in second
+
+    class SlowPolicies:
+        async def call(self, tool, args=None):
+            raise httpx.ReadTimeout("")
+
+    assert asyncio.run(discovery._read_policies(SlowPolicies())) == []
