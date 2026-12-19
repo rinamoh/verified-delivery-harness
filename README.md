@@ -99,3 +99,12 @@ Sim Hours ──approval.decided / refund.settled webhook──▶ checked, acte
 - **Our own work:** everything under `harness/`, `standin/` and `tests/`, plus the Dockerfile, written for this
   project with an AI coding assistant. No code was copied from other projects. Every part is covered by the tests
   in `tests/`.
+
+## Submission links
+
+| Run | Product repository | Checks repository |
+|---|---|---|
+| Halden Trail run 4 (01a27fd8) | https://github.com/sebrina-factory/halden-trail--order-1-5c9b31 | https://github.com/sebrina-factory/halden-trail--order-1-5c9b31-checks |
+| Larkspur run 4 (01a2904d) | https://github.com/sebrina-factory/larkspur-pantry--order-1-10ce6c | https://github.com/sebrina-factory/larkspur-pantry--order-1-10ce6c-checks |
+
+Earlier runs' repositories (named in RELEASES.md) are public in the same organization.
