@@ -1,0 +1,19 @@
+{
+  "order_id": "larkspur-order-1",
+  "run_id": "01a28e8a-346e-718d-9a23-cbf1d5ecb743",
+  "kind": "new_product",
+  "product_id": "larkspur-pantry--order-1-ecb743",
+  "client_name": "Larkspur Pantry",
+  "request_text": "Customers write to us to skip, pause, cancel, change addresses, swap meals and complain about missing or spoiled items. Build a box desk that handles these tickets end to end in our systems and keeps the kitchen and accounts right. Talk to the team.",
+  "world": {
+    "mcp_url": "https://simhours.10academy.org/api/mcp",
+    "app_token": "<hidden>",
+    "expires_at": "2026-12-19T15:42:31+00:00",
+    "inbound_url": "https://simhours.10academy.org/api/hooks/runs/01a28e8a-346e-718d-9a23-cbf1d5ecb743",
+    "factory_token": "<hidden>",
+    "inbound_secret": "<hidden>",
+    "webhook_secret": "<hidden>"
+  },
+  "virtual_now": "2026-03-08T18:00:00Z",
+  "model_gateway": null
+}

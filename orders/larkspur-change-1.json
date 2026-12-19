@@ -1,0 +1,19 @@
+{
+  "order_id": "larkspur-change-1",
+  "run_id": "01a28f12-4a6e-7129-b298-6da54df5d794",
+  "kind": "change",
+  "product_id": "larkspur-pantry--order-1-f5d794",
+  "client_name": "Larkspur Pantry",
+  "request_text": "Two changes from now: refunds for missing items over €20 need Aoife's approval in #accounts (no approval was needed below €300 before), and spoiled items with a photo are refunded to the card instead of credited. Thursday's packing cutoff moves to Tuesday 12:00.",
+  "world": {
+    "mcp_url": "https://simhours.10academy.org/api/mcp",
+    "app_token": "<hidden>",
+    "expires_at": "2026-12-19T18:11:10+00:00",
+    "inbound_url": "https://simhours.10academy.org/api/hooks/runs/01a28f12-4a6e-7129-b298-6da54df5d794",
+    "factory_token": "<hidden>",
+    "inbound_secret": "<hidden>",
+    "webhook_secret": "<hidden>"
+  },
+  "virtual_now": "2026-03-10T13:00:00Z",
+  "model_gateway": null
+}
