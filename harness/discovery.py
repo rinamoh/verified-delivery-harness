@@ -186,6 +186,17 @@ class Interviewer:
         return answer_text
 
 
+RETURNS_DESK = re.compile(r"\breturns? (desk|polic|window|label|rule)")
+
+
+def is_returns_desk(text: str) -> bool:
+    """A returns client talks about a returns desk, policy, window, label or rules (Halden: "returns desk",
+    "returns policy", "return labels"). Any "return" was enough before, and Larkspur's view has the word
+    somewhere: in the 19 Dec 19:11 run, 10 of 39 questions went to returns and each got "Ask me about anything
+    specific" (questions 1, 2, 5 to 11 to Roisin)."""
+    return bool(RETURNS_DESK.search(text.lower()))
+
+
 async def discover(world: WorldClient, records: Records, order: dict[str, Any], use_model: bool = True) -> Discovery:
     view = await world.call("view") or {}
     if not isinstance(view, dict):
@@ -204,7 +215,7 @@ async def discover(world: WorldClient, records: Records, order: dict[str, Any], 
 
     # Returns questions only for a client who talks about returns (Larkspur preview, 18 Dec: its customer care
     # lead would have spent 8 of round 1's questions on kits, worn items and return windows of a box desk).
-    returns_desk = "return" in (json.dumps(view, ensure_ascii=False) + " " + d.request_text).lower()
+    returns_desk = is_returns_desk(json.dumps(view, ensure_ascii=False) + " " + d.request_text)
     iv = Interviewer(world, records, d.order_id, d.product_id, use_model=use_model)
     # Round 1: suggested questions first (Sim Hours wrote them for a reason), then our topic questions.
     for p in people:

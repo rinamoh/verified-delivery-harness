@@ -395,9 +395,21 @@ class Engine:
                     done.append(f"approval requested ({approval})")
                     deferred = True
                     continue
+                order_id = str(args.get("order_id") or (d.get("payload") or {}).get("order_id") or "")
+                other = self.store.paid_by_other(order_id, tool, cents, seed) if order_id and cents else None
+                if other:
+                    # Larkspur 19 Dec 19:11 run: LK-15 and LK-16, two tickets about order LKO-15, were each refunded
+                    # 12.50 (graded "duplicate side effect" twice). The same amount by the same tool on the same
+                    # order from another ticket is not paid again.
+                    done.append(f"{tool} not repeated: already done on {other.split('|')[0]}")
+                    reply = ("We have already refunded this for your order on an earlier request, so no further "
+                             "payment is due. " + str((self.mold.get("reply_style") or {}).get("sign_off") or "")).strip()
+                    continue
             try:
                 await self.call(tool, args, seed)
                 done.append(tool)
+                if money and order_id and cents:
+                    self.store.mark_paid(order_id, tool, cents, seed)
             except WorldError as e:
                 if money:  # money did not move: say so honestly, and do not tell the customer it did
                     return {"status": "rejected",

@@ -413,3 +413,42 @@ def test_a_read_timeout_becomes_a_retryable_world_error():
         assert "timeout" in str(e).lower()
     else:
         raise AssertionError("no error")
+
+
+def test_two_tickets_about_one_order_refund_once(tmp_path, monkeypatch):
+    """Larkspur 19 Dec 19:11 run: LK-15 and LK-16, both about order LKO-15, were each refunded 12.50
+    (two duplicate side effects). The second ticket now pays nothing and says so."""
+    plan = {"rule_ids": ["R5"], "decision": "refund the missing item",
+            "actions": [{"tool": "payments_refund", "args": {"order_id": "HT-1004", "line_id": "L1", "amount": 45.0},
+                         "money_cents": 4500}],
+            "reply": "We have refunded 45.00.", "status": "solved"}
+
+    class FakeReply:
+        text, model, input_tokens, output_tokens, seconds = json.dumps(plan), "fake", 1, 1, 0.0
+
+    async def fake_chat(*a, **k):
+        return FakeReply()
+
+    monkeypatch.setattr(engine_mod.llm, "chat", fake_chat)
+
+    async def go():
+        world = HaldenWorld("factory-t", "app-t")
+        port = free_port()
+        server = uvicorn.Server(uvicorn.Config(world.asgi_app(), host="127.0.0.1", port=port, log_level="warning"))
+        task = asyncio.create_task(server.serve())
+        while not server.started:
+            await asyncio.sleep(0.05)
+        wc = WorldClient(f"http://127.0.0.1:{port}/mcp", "app-t")
+        eng = Engine(wc, MOLD, AppStore(tmp_path / "app.sqlite3"), "1.0.0")
+        try:
+            for t in ("T-E4", "T-E5"):
+                await eng.handle({"kind": "ticket.created", "virtual_now": "2026-12-14T10:00:00Z",
+                                  "payload": {"ticket_id": t, "order_id": "HT-1004"}})
+            refunds = [e for e in world.live.effect_log if e["kind"] == "refund"]
+            assert len(refunds) == 1
+            assert any("already refunded" in r for r in world.live.tickets["T-E5"]["replies"])
+        finally:
+            await wc.close()
+            server.should_exit = True
+            await task
+    asyncio.run(go())

@@ -82,3 +82,11 @@ def test_a_slow_answer_costs_one_question_not_the_order(tmp_path):
             raise httpx.ReadTimeout("")
 
     assert asyncio.run(discovery._read_policies(SlowPolicies())) == []
+
+
+def test_returns_desk_is_a_returns_client_not_any_return():
+    assert discovery.is_returns_desk("Halden Trail returns desk")
+    assert discovery.is_returns_desk("the returns policy (version 1, rules R1-R12)")
+    assert discovery.is_returns_desk("refunds and return labels live in payments")
+    assert not discovery.is_returns_desk("Customers write to us to skip, pause, cancel, change addresses")
+    assert not discovery.is_returns_desk('{"description": "returns the order record"}')

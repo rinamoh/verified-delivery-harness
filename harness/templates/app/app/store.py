@@ -96,6 +96,18 @@ class AppStore:
         with self._lock:
             return self._db.execute("SELECT 1 FROM events WHERE id=?", (event_id,)).fetchone() is not None
 
+    def paid_by_other(self, order_id: str, tool: str, cents: int, seed: str) -> str | None:
+        """The ticket that already moved this amount with this tool on this order, if it was another ticket."""
+        with self._lock:
+            for (i,) in self._db.execute("SELECT id FROM events WHERE id LIKE ?", (f"paid:{order_id}|{tool}|{cents}|%",)):
+                other = i.split("|", 3)[3]
+                if other != seed:
+                    return other
+        return None
+
+    def mark_paid(self, order_id: str, tool: str, cents: int, seed: str) -> None:
+        self.first_time(f"paid:{order_id}|{tool}|{cents}|{seed}")
+
     def first_time(self, event_id: str) -> bool:
         with self._lock:
             return self._db.execute("INSERT OR IGNORE INTO events VALUES (?,?)", (event_id, time.time())).rowcount == 1
