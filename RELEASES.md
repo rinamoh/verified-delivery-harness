@@ -28,15 +28,22 @@ left out, models, build time). For run 4: 5 of 8 helpers passed the gate (`calcu
 
 ## Friday's client (Larkspur Pantry)
 
-The submitted Larkspur run is **`01a28f12-4a6e-7129-b298-6da54df5d794`** (score 71,
-`docs/evidence/larkspur-run2-01a28f12-debrief.html`).
+The submitted Larkspur run is **`01a2904d-01fe-71c0-8e59-56f71a10ce6c`** (score 90,
+`docs/evidence/larkspur-run4-01a2904d-debrief.html`).
 
 | Run | Sim Hours run id | Product (repo) | Version | Commit | Time (UTC) | Order |
 | --- | --- | --- | --- | --- | --- | --- |
+| **20 Dec, 00:55 EAT (submitted)** | 01a2904d-01fe-71c0-8e59-56f71a10ce6c | larkspur-pantry--order-1-10ce6c | 1.1.0 | a303d30baef550254f581f9966faab8d50b8396a | 2026-12-19 22:14:39 | larkspur-change-1 (change) |
+| **20 Dec, 00:55 EAT (submitted)** | 01a2904d-01fe-71c0-8e59-56f71a10ce6c | larkspur-pantry--order-1-10ce6c | 1.0.0 | befc50045b50ef3f51d5cdfd2cec031a42d3e40a | 2026-12-19 21:57:20 | larkspur-order-1 (new_product) |
 | 19 Dec, 20:27 EAT | 01a28f57-8be1-7376-83e0-59f7da58d32a | larkspur-pantry--order-1-58d32a | 1.1.0 | 8a93c8b917ea4b1a7b802f177e6bb62054e1f329 | 2026-12-19 17:47:13 | larkspur-change-1 (change) |
 | 19 Dec, 20:27 EAT | 01a28f57-8be1-7376-83e0-59f7da58d32a | larkspur-pantry--order-1-58d32a | 1.0.0 | b2df71964186f44d77e484bfecdc2b449bde168f | 2026-12-19 17:29:47 | larkspur-order-1 (new_product) |
 | 19 Dec, 19:11 EAT | 01a28f12-4a6e-7129-b298-6da54df5d794 | larkspur-pantry--order-1-f5d794 | 1.0.0 | d02f357a8829246f24fa365a61ed26883a457cdb | 2026-12-19 16:16:16 | larkspur-order-1 (new_product) |
 | 19 Dec, 16:42 EAT | 01a28e8a-346e-718d-9a23-cbf1d5ecb743 | larkspur-pantry--order-1-ecb743 | 1.0.0 | 53bc12ddad107ef6826aafb7a88a21229780e5d4 | 2026-12-19 13:46:35 | larkspur-order-1 (new_product) |
+
+In the submitted run, 3 of 4 helpers passed the gate (`check_allergen_swap`, `is_before_cutoff`,
+`requires_office_approval`); `check_spoiled_action` was left out after 3 tries. 1.1.0 went live 14.7 s after the
+change order. Product repository log: 1.0.0 is `befc500` ("1.0.0: release notes"), 1.1.0 is `a303d30`
+("1.1.0: change order larkspur-change-1").
 
 In the 20:27 run, 1.1.0 went live 17.9 s after the change order (`change-live` line, ledger). 4 of 6 helpers
 passed the gate. In the 19:11 run, 1.1.0 went live for the change order (tickets after it were served by 1.1.0, app store

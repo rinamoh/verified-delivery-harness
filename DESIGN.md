@@ -35,7 +35,8 @@ history, with the debrief line behind each fix, is in `docs/JOURNAL.md`.
 - **Where molds and conversations live.** Each mold is committed as `mold.json` (and `MOLD.md`) in its product
   repository, next to `docs/discovery.json`. A copy of each graded run's mold is kept in this repository under
   `molds/<product>.json`. Every discovery question and answer is in `conversations/<order>.jsonl`; an earlier
-  run of the same order is kept as `conversations/<order>-run<n>-<run id>.jsonl`.
+  run of the same order is kept as `conversations/<order>-run<n>-<run id>.jsonl`. Runs that share one file are
+  told apart by `product_id` on every line (its last 6 characters are the end of the Sim Hours run id).
 
 ## Stages, routing and why (`harness/build.py`, `harness/llm.py`)
 

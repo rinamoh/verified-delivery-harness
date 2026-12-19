@@ -404,7 +404,10 @@ refunded instead of credited, and 10 discovery questions spent on returns. Liste
 sat-3 (proven by the 71 run): returns questions only for a returns desk, and no second refund of one order from
 two tickets. The 20:27 run (`01a28f57`) scored 54 with the platform healthy (availability 95), because our free
 model quota ran out: the plan model stopped after 73 calls and 263 of 309 deliveries failed with `LLMError`. We
-stopped there: the quota does not come back before the deadline, and the 71 stands as the best of 9 runs.
+When the deadline moved to 08:00 EAT, sat-4 put the plan model on the OpenRouter key from 10 Academy (the same
+Gemini 3.1 Flash-Lite model). The 00:55 run (`01a2904d`) scored **90**: outcome 88 (37 of 42), safety 100,
+availability 100, change 100, consistency 100, exactly_once 99, discovery 57. 0 of 311 deliveries were rejected.
+The two duplicates (LK-15, LK-16) went through the approval path, which sat-3 does not cover yet.
 
 ## Lessons
 

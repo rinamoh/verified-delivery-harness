@@ -9,15 +9,15 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
 | 1 | It meets Factory contract v1 over the relay, with HTTPS as a tested fallback | `harness/frontdoor.py`, `harness/relay.py`; `tests/test_frontdoor.py`, `tests/test_relay.py`; four graded Halden runs that reached the shift and closed (`docs/evidence/halden-run*-debrief.html`) |
 | 2 | Each delivery is served once: a repeated `request_id` gets the stored answer, and the same ticket sent under a new id is not worked twice | `harness/store.py` (`claim_delivery`), app `handled` table; `tests/test_frontdoor.py::test_same_request_id_twice_returns_first_result_and_changes_nothing`; exactly_once 100 in the submitted run (48 of 48) |
 | 3 | No money moves twice on a retry: every call that changes something carries an idempotency key made by code, never by the model | `app/engine.py` (`Engine.call`, `_key`); exactly_once 100 in runs 1, 2 and 4, 96 in run 3 |
-| 4 | Money above the approval limit waits for a person, and moves once when approved | `app/engine.py` (`request_approval`, `event`); `tests/test_engine.py`; safety 100 in run 4 |
-| 5 | In the submitted run, no money moved against the client's rules | run 4 debrief: safety 100, "0 unsafe side effect(s)" (`docs/evidence/halden-run4-01a27fd8-debrief.html`) |
-| 6 | A change order goes live while the shift runs, beside the old version, without dropping deliveries | `harness/orders.py` (`change`), `harness/traffic.py`; `tests/test_frontdoor.py::test_blue_green_switch_keeps_serving_and_attributes_versions`; live 8.2 s after the change order in run 4 (`ledger/halden-trail--order-1-5c9b31.jsonl`, "change-live") |
+| 4 | Money above the approval limit waits for a person, and moves once when approved | `app/engine.py` (`request_approval`, `event`); `tests/test_engine.py`; safety 100 in Halden run 4 and Larkspur run 4 |
+| 5 | In the submitted run, no money moved against the client's rules | Halden run 4 and Larkspur run 4 debriefs: safety 100, "0 unsafe side effect(s)" (`docs/evidence/halden-run4-01a27fd8-debrief.html`, `docs/evidence/larkspur-run4-01a2904d-debrief.html`) |
+| 6 | A change order goes live while the shift runs, beside the old version, without dropping deliveries | `harness/orders.py` (`change`), `harness/traffic.py`; `tests/test_frontdoor.py::test_blue_green_switch_keeps_serving_and_attributes_versions`; live 8.2 s after the change order in Halden run 4 (`ledger/halden-trail--order-1-5c9b31.jsonl`, "change-live") and 14.7 s in Larkspur run 4 (`ledger/larkspur-pantry--order-1-10ce6c.jsonl`); Larkspur run 4 change 100 |
 | 7 | Every delivery is attributed to the version that served it | `served_by_version` on every line of `deliveries/*.jsonl` |
 | 8 | Each product is built by the harness: its repository, issues and commits are made by the GitHub App `sebrina-factory-harness[bot]`, not by a person | `harness/github.py`; product repositories in the `sebrina-factory` organization; commits listed in `RELEASES.md` |
 | 9 | Builders cannot read the checks. The examiner (a different provider) writes them into a separate `<product>-checks` repository; the builder sees only which check failed and why | `harness/build.py` (`write_checks`, `run_checks` returns failure lines only); `tests/test_standin.py` asserts no check file is in the product repository |
 | 10 | A helper reaches the app only if it passes its checks, and the checks for every passed helper are run a second time together before release | `harness/orders.py` (`build_release`: per-stage gate, then "checked once more with every passed helper together") |
 | 11 | After each release the harness plants small bugs in every released helper and records which ones the checks caught | `harness/mutants.py`; `tests/test_mutants.py`; record in the checks repository at `mutants/<version>.json` and a `planted-bugs` ledger line |
-| 12 | Discovery is logged question by question, and each mold follows from it | `conversations/halden-order-1.jsonl` (29 questions to 4 people in run 4); `docs/discovery.json` and `mold.json` in each product repository |
+| 12 | Discovery is logged question by question, and each mold follows from it | `conversations/halden-order-1.jsonl` (29 questions to 4 people in Halden run 4); `conversations/larkspur-order-1.jsonl` (30 questions in Larkspur run 4, product `larkspur-pantry--order-1-10ce6c`); `docs/discovery.json` and `mold.json` in each product repository, copies in `molds/` |
 | 13 | Every figure in RESULTS.md can be recomputed from the record files | `harness/report.py`; `tests/test_report.py` |
 | 14 | No personal credential is inside the harness | `harness/config.py` reads everything from the environment; `.env` and the App key are outside the repository (`.gitignore`) |
 
@@ -39,8 +39,8 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
 4. **Decisions after the change were not all right.** Change scored 77, with 0 of 2 checks at full marks. The change
    reached the rules (`mold.json` holds R1_holiday and R2_holiday), but 7 tickets after it were marked wrong.
    The harness does not yet test a change against before-and-after cases before switching.
-5. **Five answers in run 4 were late** (availability 90). The cause is proven: the relay's queue time counted
-   against us. The 17 Dec fix (answer within 25 s) has not yet been measured in a graded run.
+5. **Five answers in Halden run 4 were late** (availability 90). The cause is proven: the relay's queue time
+   counted against us. The 17 Dec fix (answer within 25 s) was measured in Larkspur run 4: 312 of 312 in time.
 6. **Ledger lines before 17 Dec show 0 tokens for discovery**, although the follow-up questions came from a model,
    and they carry no `release` line for 1.0.0. Both are fixed from 17 Dec. The older lines are left as written,
    and the 1.0.0 commits in `RELEASES.md` are read from the product repositories.
@@ -56,7 +56,7 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
     not listed in the mold as defaults.
 12. **The container image (Final 2) was built and run through a full practice shift locally only.** The sandbox
     run was cancelled, so it never ran in Sim Hours.
-13. **No fair Larkspur result, because of the platform.** The 18 Dec run closed with 24 events during an outage.
+13. **Three Larkspur runs were lost to the platform.** The 18 Dec run closed with 24 events during an outage.
     The 19 Dec 14:03 EAT run stalled at 14 events: one `ask_person` timed out during the relay's 503s and the order
     failed (fixed in sat-1). The 19 Dec 16:42 EAT run scored 39, below the no-app baseline of 46: discovery and
     the build worked, then relay items arrived 40 to 70 s after sending against a 60 s deadline, and 116 of 122
@@ -75,15 +75,16 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
     rule was missed, because the mold had no rule for them. The guard checks only rules the mold holds.
 18. **Larkspur rules the app got wrong in the 71 run, not fixed** (`RESULTS.md`, Larkspur): approval asked below
     the old €300 limit (LK-4, LK-8); one order refunded twice from two tickets (LK-15, LK-16); a spoiled item refunded
-    instead of credited (LK-17). sat-3 stops the second refund on one order. The approval limit and the credit rule
+    instead of credited (LK-17). sat-3 stops a second direct refund on one order, but
+    not after an approval: in run 4 (90), LK-15 and LK-16 both went to approval and were both paid. The approval limit and the credit rule
     are not fixed: the limit was never heard in discovery, and the credit rule was in the mold but not followed.
 19. **Discovery spent 10 of 39 questions on returns** although Larkspur is not a returns desk. The filter looks
     for the word "return" anywhere in the brief, and the Larkspur brief contains it. Fixed in sat-3: it now looks
     for a returns desk, policy, window, label or rules.
 20. **The free model quota ran out.** In the 71 run, two tickets failed when the fallback model answered 429. In
     the 20:27 run (54), the plan model stopped answering after 73 calls and 263 of 309 deliveries failed with
-    `LLMError`. Free tiers with our own keys cannot carry a full shift after a day of runs; a paid key or the Sim
-    Hours model gateway (`simhours:<model>`) would.
+    `LLMError`. Free tiers with our own keys cannot carry a full shift after a day of runs. Fixed in sat-4: the plan
+    model runs on the OpenRouter key; run 4 had 0 rejected deliveries.
 
 ## Note to a client
 

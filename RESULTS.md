@@ -29,6 +29,7 @@ What changed between runs, with the proof for each change, is in `docs/JOURNAL.m
 | 19 Dec, 16:42 EAT | 01a28e8a-346e-718d-9a23-cbf1d5ecb743 | 39 | 0 | 100 | 57 | 100 | 6 | 0 | 0 | `docs/evidence/larkspur-run1-01a28e8a-debrief.html` |
 | 19 Dec, 19:11 EAT (sat-2) | 01a28f12-4a6e-7129-b298-6da54df5d794 | **71** | 43 | 100 | 57 | 99 | 78 | 76 | 83 | `docs/evidence/larkspur-run2-01a28f12-debrief.html` |
 | 19 Dec, 20:27 EAT (sat-3) | 01a28f57-8be1-7376-83e0-59f7da58d32a | 54 | 12 | 100 | 43 | 100 | 95 | 0 | 82 | `docs/evidence/larkspur-run3-01a28f57-debrief.html` |
+| **20 Dec, 00:55 EAT (sat-4), submitted** | 01a2904d-01fe-71c0-8e59-56f71a10ce6c | **90** | 88 | 100 | 57 | 99 | 100 | 100 | 100 | `docs/evidence/larkspur-run4-01a2904d-debrief.html` |
 
 The no-app baseline scored 46. In the 16:42 run the harness's own part worked and is in the records:
 - discovery: 36 questions to 4 people in 68.6 s; 4 of 7 hidden requirements surfaced (debrief);
@@ -70,7 +71,16 @@ of 1.0.0 that did get a plan went to approval (app answers "approval requested")
 €300. The 1.0.0 mold is in
 the product repository; the copy in `molds/` is the mold after the change order.
 
-The submitted Larkspur run is the 71 (`01a28f12`): the debrief keeps the best of 9 runs.
+The 00:55 run (`01a2904d`) scored **90** on sat-4, with the platform healthy and the app's plan model on the
+OpenRouter key (the same Gemini 3.1 Flash-Lite model). It is the submitted Larkspur run. From the records:
+- 311 deliveries, 246 handled and 65 deferred, none rejected; first answers took 5,908 ms at the median and
+  29,045 ms at most (table below); availability 312 of 312 in time (debrief);
+- discovery: 30 questions to 4 people; mold: 9 rules; 3 of 4 helpers passed the gate; 6 of 6 planted bugs caught;
+  1.1.0 live 14.7 s after the change order (`ledger/larkspur-pantry--order-1-10ce6c.jsonl`);
+- the 5 wrong outcomes: LK-5 and LK-6 (office orders: approval asked in #office-orders, ticket left open),
+  LK-12, LK-15 and LK-16. LK-15 and LK-16, two tickets about order LKO-15, both went to approval (`ap_19`,
+  `ap_20`) and were both paid when approved: sat-3 stops a second payment only on the direct path, not after an
+  approval (`deliveries/01a2904d-….jsonl`; `CLAIMS.md` gap 18).
 
 ## Routing changes, with reason and measured effect
 
@@ -80,7 +90,7 @@ The submitted Larkspur run is the 71 (`01a28f12`): the debrief keeps the best of
 | 16 Dec | The examiner is Groq gpt-oss-120b, a different provider from the builder (`ROLES["examiner"]`) | Checks must not come from the model that writes the code (brief: holdouts) | Every Halden run left out at least one helper that failed the examiner's checks: 2 of 5, 5 of 5, 2 of 7, 3 of 8 (ledger "build stage" lines below) |
 | 16 Dec | A builder's third try goes to Gemini 3.1 Flash-Lite (`builder_fallback`) | A second model with its own free quota | **No measured gain.** Every helper that passed did so on try 1 or 2. No third try passed in any Halden run (ledger notes "N tries") |
 | 16 Dec | App plans: a non-JSON answer is asked again with short timeouts, 30 s then 20 s (`app/engine.py`, `_plan_once`) | Run 1, TK-128: "model answer is not JSON", answered after 184,122 ms (`deliveries/01a27f23-….jsonl`) | Longest answer fell from 184,122 ms in run 1 to 83,865, 67,003 and 77,514 ms in runs 2 to 4 (table below) |
-| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Not measured yet. The one Larkspur run that finished was lost to the platform: items reached the harness 40 to 70 s after they were sent, against a 60 s deadline (`CLAIMS.md` gap 13) |
+| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Larkspur run 4 (`01a2904d`): 312 of 312 answered in time; longest first answer 29,045 ms, median 5,908 ms (table below) |
 
 ## Changes since Halden run 4 (Thu 17 to Sat 19 Dec)
 
@@ -102,7 +112,7 @@ Larkspur preview. It is not Sim Hours, and its answer key gives clues, not grade
 | sat-2 | The app retries a world call that timed out, with growing waits (`app/worldc.py`) | Run `01a28e8a`: 116 of 122 tickets failed on their first `ReadTimeout`, never retried; Sim Hours' advice the same day | Run `01a28f12` scored 71 while 2,436 of 3,917 world calls timed out (app store `tool_calls`); `tests/test_engine.py` |
 | sat-3 | Returns questions only for a returns desk (`harness/discovery.py`, `is_returns_desk`) | Run `01a28f12`: 10 of 39 questions went to returns, each answered "Ask me about anything specific" | `tests/test_discovery_policies.py`. Not measurable in run 3: lost to the model quota (above) |
 | sat-3 | The same amount by the same tool on the same order is not paid again from another ticket (`app/engine.py`, `app/store.py`) | Run `01a28f12`: LK-15 and LK-16 both refunded order LKO-15 12.50 (2 duplicate side effects) | `tests/test_engine.py`. Run 3: 311 of 311 exactly once, but too few tickets reached a plan to count |
-| sat-4 | OpenRouter is a model provider; the app's plan model runs on it (`llm.py`, `.env`) | Run `01a28f57`: the free Gemini plan model stopped after 73 calls and 263 of 309 deliveries failed with `LLMError` | `tests/test_engine.py`; run 4 below |
+| sat-4 | OpenRouter is a model provider; the app's plan model runs on it (`llm.py`, `.env`) | Run `01a28f57`: the free Gemini plan model stopped after 73 calls and 263 of 309 deliveries failed with `LLMError` | Run 4 (`01a2904d`) scored 90: 0 of 311 deliveries rejected, against 263 of 309 in run 3 (table below) |
 
 Practice findings **not** fixed, because they were not proven outside the practice world: a refund outside the
 14-day window when the mold had no policy rule for it, scheduled jobs whose post said "credits issued" after code
@@ -110,6 +120,7 @@ had removed the credits, and a missed gift rule. They are listed in `CLAIMS.md` 
 
 ## Figures from the records
 
+<!-- generated by `python -m harness.report` from ledger/ and deliveries/; do not edit by hand -->
 
 ### Cost and time per stage
 
@@ -173,6 +184,35 @@ had removed the credits, and a missed gift rule. They are listed in `CLAIMS.md` 
 | halden-trail--order-1-d5aeb7 | d5aeb7 | build stage | 7 | failed_gate 2, passed 5 | 1034.7 | 14431 | 10041 | 0.00 |
 | halden-trail--order-1-d5aeb7 | d5aeb7 | change-mold | 1 | done 1 | 2.0 | 1808 | 284 | 0.00 |
 | halden-trail--order-1-d5aeb7 | d5aeb7 | change-live | 1 | done 1 | 20.2 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | discovery | 1 | done 1 | 70.7 | 4503 | 236 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | mold | 1 | done 1 | 3.8 | 6035 | 1353 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | plan | 1 | done 1 | 2.7 | 1326 | 702 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | build stage | 4 | failed_gate 1, passed 3 | 107.1 | 6062 | 4820 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | release | 1 | done 1 | 2.8 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | planted-bugs | 1 | done 1 | 20.8 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | change-mold | 1 | done 1 | 2.3 | 1372 | 286 | 0.00 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | change-live | 1 | done 1 | 11.9 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | discovery | 1 | done 1 | 53.6 | 4503 | 359 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | mold | 1 | done 1 | 3.8 | 6062 | 1119 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | plan | 1 | done 1 | 2.9 | 1147 | 1052 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | build stage | 6 | failed_gate 2, passed 4 | 229.1 | 8865 | 6232 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | release | 1 | done 1 | 5.4 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | planted-bugs | 1 | done 1 | 15.7 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | change-mold | 1 | done 1 | 1.8 | 1193 | 280 | 0.00 |
+| larkspur-pantry--order-1-58d32a | 58d32a | change-live | 1 | done 1 | 15.6 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-ecb743 | ecb743 | discovery | 1 | done 1 | 68.6 | 5074 | 244 | 0.00 |
+| larkspur-pantry--order-1-ecb743 | ecb743 | mold | 1 | done 1 | 3.9 | 6416 | 1338 | 0.00 |
+| larkspur-pantry--order-1-ecb743 | ecb743 | plan | 1 | done 1 | 24.2 | 1310 | 1784 | 0.00 |
+| larkspur-pantry--order-1-ecb743 | ecb743 | build stage | 7 | failed_gate 3, passed 4 | 494.6 | 12601 | 9645 | 0.00 |
+| larkspur-pantry--order-1-ecb743 | ecb743 | release | 1 | done 1 | 22.4 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-ecb743 | ecb743 | planted-bugs | 1 | done 1 | 14.3 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | discovery | 1 | done 1 | 149.3 | 5074 | 395 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | mold | 1 | done 1 | 3.5 | 6746 | 1256 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | plan | 1 | done 1 | 4.0 | 1242 | 1516 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | build stage | 7 | failed_gate 2, passed 5 | 462.9 | 11050 | 8696 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | release | 1 | done 1 | 3.8 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | planted-bugs | 1 | done 1 | 49.0 | 0 | 0 | 0.00 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | change-mold | 2 | done 2 | 4.0 | 2901 | 605 | 0.00 |
 
 ### Each accepted change order
 
@@ -187,6 +227,9 @@ had removed the credits, and a missed gift rule. They are listed in `CLAIMS.md` 
 | halden-trail--order-1-622281 | 622281 | halden-change-1 | 10.8 | 17.8 | 29.2 | 857f8e4a |
 | halden-trail--order-1-66c161 | 66c161 | halden-change-1 | 9.9 | 4.9 | 15.4 | 8e8e8d96 |
 | halden-trail--order-1-d5aeb7 | d5aeb7 | halden-change-1 | 2.0 | 20.2 | 22.6 | 4ca58ac2 |
+| larkspur-pantry--order-1-10ce6c | 10ce6c | larkspur-change-1 | 2.3 | 11.9 | 14.7 | a303d30b |
+| larkspur-pantry--order-1-58d32a | 58d32a | larkspur-change-1 | 1.8 | 15.6 | 17.9 | 8a93c8b9 |
+| larkspur-pantry--order-1-f5d794 | f5d794 | larkspur-change-1 | 2.0 | 0.0 | - | none |
 
 ### Deliveries per run (latency is first answers only; repeats are answered from storage)
 
@@ -202,5 +245,9 @@ had removed the credits, and a missed gift rule. They are listed in `CLAIMS.md` 
 | 01a27f5e-4d50-77e5-9208-de1243622281 | 47 | 0 | 42 | 5 | 0 | 16617 | 53190 | 83865 | 1.0.0, 1.1.0 |
 | 01a27f97-a18c-741e-8d2c-340b0ad5aeb7 | 47 | 0 | 39 | 8 | 0 | 21068 | 37545 | 67003 | 1.0.0, 1.1.0 |
 | 01a27fd8-1ebc-7372-98ed-59c3355c9b31 | 47 | 0 | 40 | 7 | 0 | 13604 | 44051 | 77514 | 1.0.0, 1.1.0 |
-| check-run_id | 28 | 26 | 0 | 0 | 28 | 2 | 3 | 3 | - |
+| 01a28e8a-346e-718d-9a23-cbf1d5ecb743 | 122 | 0 | 0 | 0 | 122 | 60490 | 98184 | 171917 | 1.0.0 |
+| 01a28f12-4a6e-7129-b298-6da54df5d794 | 182 | 0 | 122 | 11 | 49 | 17433 | 395348 | 598546 | 1.0.0, 1.1.0 |
+| 01a28f57-8be1-7376-83e0-59f7da58d32a | 309 | 0 | 30 | 16 | 263 | 47633 | 293998 | 339187 | 1.0.0, 1.1.0 |
+| 01a2904d-01fe-71c0-8e59-56f71a10ce6c | 311 | 0 | 246 | 65 | 0 | 5908 | 11201 | 29045 | 1.0.0, 1.1.0 |
+| check-run_id | 40 | 38 | 0 | 0 | 40 | 2 | 3 | 3 | - |
 | no-run | 6 | 5 | 0 | 0 | 6 | 1 | 1 | 1 | - |

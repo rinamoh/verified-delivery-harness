@@ -6,7 +6,8 @@ builders cannot see, runs it, and serves its live traffic through one front door
 It implements **Factory contract v1** from the Week 2 brief.
 
 > Status, 17 Dec 2026: the whole path works end to end in Sim Hours. Halden Trail was run four times, and the
-> submitted run 4 scored 88 against a no-app baseline of 46 (`RESULTS.md`). What is proven, and the known gaps,
+> submitted run 4 scored 88 against a no-app baseline of 46 (`RESULTS.md`). On 20 Dec the same harness built
+> Larkspur Pantry, a different client, and its submitted run scored 90 (run `01a2904d`, `RESULTS.md`). What is proven, and the known gaps,
 > are in `CLAIMS.md`.
 
 Read next: [DESIGN.md](DESIGN.md) (why it is built this way), [CLAIMS.md](CLAIMS.md) (what we claim and the evidence), [RESULTS.md](RESULTS.md) (scores, cost and time), [RELEASES.md](RELEASES.md) (every release), [docs/JOURNAL.md](docs/JOURNAL.md) (every step, problem and fix).
