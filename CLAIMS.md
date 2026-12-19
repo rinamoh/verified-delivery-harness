@@ -56,9 +56,12 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
     not listed in the mold as defaults.
 12. **The container image (Final 2) was built and run through a full practice shift locally only.** The sandbox
     run was cancelled, so it never ran in Sim Hours.
-13. **No graded Larkspur result yet, because of Sim Hours outages.** The 18 Dec run opened at 15:02 and closed at
-    18:29 EAT with 24 events. The 19 Dec run (opened 14:03 EAT) stopped at 14 events while the relay answered
-    503 "server is busy" (`relay/items.jsonl`). Both are kept as records, not scored.
+13. **No fair Larkspur result, because of the platform.** The 18 Dec run closed with 24 events during an outage.
+    The 19 Dec 14:03 EAT run stalled at 14 events: one `ask_person` timed out during the relay's 503s and the order
+    failed (fixed in sat-1). The 19 Dec 16:42 EAT run scored 39, below the no-app baseline of 46: discovery and
+    the build worked, then relay items arrived 40 to 70 s after sending against a 60 s deadline, and 116 of 122
+    tickets ended in a 60 s timeout on a world call (`RESULTS.md`, Larkspur). We did not change code for this,
+    because nothing in the records points to our side.
 14. **The practice world was written by us, from the preview.** `standin/pantryloop_client.json` was drafted with
     a chat model from the Larkspur preview. Its people, rules and answer key are guesses, so a practice score is a
     clue, never a measure.
@@ -70,6 +73,17 @@ Each claim below names the file that backs it. Known gaps follow the claims. A n
     seen in Sim Hours.
 17. **Rules missing from the mold are not caught.** In practice a refund went out past a 14-day window and a gift
     rule was missed, because the mold had no rule for them. The guard checks only rules the mold holds.
+18. **Larkspur rules the app got wrong in the 71 run, not fixed** (`RESULTS.md`, Larkspur): approval asked below
+    the old €300 limit (LK-4, LK-8); one order refunded twice from two tickets (LK-15, LK-16); a spoiled item refunded
+    instead of credited (LK-17). sat-3 stops the second refund on one order. The approval limit and the credit rule
+    are not fixed: the limit was never heard in discovery, and the credit rule was in the mold but not followed.
+19. **Discovery spent 10 of 39 questions on returns** although Larkspur is not a returns desk. The filter looks
+    for the word "return" anywhere in the brief, and the Larkspur brief contains it. Fixed in sat-3: it now looks
+    for a returns desk, policy, window, label or rules.
+20. **The free model quota ran out.** In the 71 run, two tickets failed when the fallback model answered 429. In
+    the 20:27 run (54), the plan model stopped answering after 73 calls and 263 of 309 deliveries failed with
+    `LLMError`. Free tiers with our own keys cannot carry a full shift after a day of runs; a paid key or the Sim
+    Hours model gateway (`simhours:<model>`) would.
 
 ## Note to a client
 

@@ -452,3 +452,13 @@ def test_two_tickets_about_one_order_refund_once(tmp_path, monkeypatch):
             server.should_exit = True
             await task
     asyncio.run(go())
+
+
+def test_openrouter_is_a_provider_for_the_app_and_the_harness(monkeypatch):
+    """Larkspur run 3 lost 263 of 309 tickets to the free Gemini quota; the OpenRouter key is the way out."""
+    from app import llm as app_llm
+    from harness import llm as h_llm
+    for mod in (app_llm, h_llm):
+        assert mod.PROVIDERS["openrouter"][0] == "https://openrouter.ai/api/v1"
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        assert mod._key("openrouter") == "test-key"

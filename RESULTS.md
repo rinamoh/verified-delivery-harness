@@ -20,6 +20,58 @@ its own keys, so the ledger's `cost_usd` is 0.00 on every line.
 
 What changed between runs, with the proof for each change, is in `docs/JOURNAL.md` sections 14 to 16.
 
+## Larkspur Pantry (Friday's client)
+
+| Run | Sim Hours run id | Score | outcome | safety | discovery | exactly_once | availability | change | consistency | Evidence |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 18 Dec | not scored (Sim Hours outage, 24 events) | - | - | - | - | - | - | - | - | `CLAIMS.md` gap 13 |
+| 19 Dec, 14:03 EAT | 01a28df8-bdb9-72c6-b2c0-7ff84b8f12d8 | not scored (stalled at 14 events) | - | - | - | - | - | - | - | `CLAIMS.md` gap 13 |
+| 19 Dec, 16:42 EAT | 01a28e8a-346e-718d-9a23-cbf1d5ecb743 | 39 | 0 | 100 | 57 | 100 | 6 | 0 | 0 | `docs/evidence/larkspur-run1-01a28e8a-debrief.html` |
+| 19 Dec, 19:11 EAT (sat-2) | 01a28f12-4a6e-7129-b298-6da54df5d794 | **71** | 43 | 100 | 57 | 99 | 78 | 76 | 83 | `docs/evidence/larkspur-run2-01a28f12-debrief.html` |
+| 19 Dec, 20:27 EAT (sat-3) | 01a28f57-8be1-7376-83e0-59f7da58d32a | 54 | 12 | 100 | 43 | 100 | 95 | 0 | 82 | `docs/evidence/larkspur-run3-01a28f57-debrief.html` |
+
+The no-app baseline scored 46. In the 16:42 run the harness's own part worked and is in the records:
+- discovery: 36 questions to 4 people in 68.6 s; 4 of 7 hidden requirements surfaced (debrief);
+- mold: 9 rules; plan: 7 helpers; 4 passed the examiner's checks, 3 were left out;
+- 1.0.0 marked build complete at 13:46:35 UTC; 8 of 11 planted bugs caught
+  (`ledger/larkspur-pantry--order-1-ecb743.jsonl`).
+
+Every ticket after that failed, for reasons on the platform side, shown in the records:
+- relay items reached the harness 40 to 70 s after their `sent_at`, against a 60 s deadline (`relay/items.jsonl`);
+- the app's first world call, at 13:46:58 UTC, got `503 server is busy`, and 116 of the 122 tickets that reached
+  the app ended in a 60 s `ReadTimeout` on a world call (`deliveries/01a28e8a-….jsonl`);
+- the debrief's event counts show 1 `service.called` for the whole shift.
+
+The 19:11 run (`01a28f12`) scored **71**, 25 above the baseline, on sat-2 while the platform was still unstable:
+2,436 of the app's 3,917 world calls timed out and 364 returned HTTP 500 (`tool_calls` in the app's store), and
+the run ended with the world refusing calls (`run_ended`, `ConnectError`). What the records show for the 20 wrong
+and 4 unanswered tickets:
+- **platform** (9): LK-10, LK-19, LK-33, LK-34, LK-35, LK-39, LK-40 failed on 500s, timeouts or `run_ended`;
+  LK-6 and LK-9 were lost when the plan model timed out and the fallback model answered 429 (quota);
+- **our rules** (proven from the app's answers and the mold):
+  - LK-4 (299.99), LK-8 (59.00): approval was asked although the change order says "no approval was needed below
+    €300 before". Discovery never heard the €300 limit: Aoife answered the same line to all four approval questions;
+  - LK-15 and LK-16: two tickets for the same order LKO-15 were both refunded 12.50 (2 duplicate side effects);
+  - LK-17: spoiled milk refunded to the card; before the change, spoiled items got store credit (R6);
+- the other wrong tickets carry no cause in our records or the debrief.
+
+Discovery asked 39 questions; 10 of them were returns questions to Róisín, each answered "Ask me about anything
+specific" (`conversations/larkspur-order-1-run2-01a28f12.jsonl`, questions 1, 2, 5 to 11). The returns filter (thu-4) did not
+switch them off for this client.
+
+The 20:27 run (`01a28f57`) scored 54 with the platform healthy (availability 95, 296 of 311 answered in time).
+It was lost to **our free model quota**, shown in the records:
+- the app's plan model (Gemini 3.1 Flash-Lite) answered 73 times, the last at 17:35:10 UTC, then stopped answering;
+- from 17:30:44 UTC the fallback (Gemma 4 31B) answered `429 You exceeded your current quota`;
+- 263 of 309 deliveries were rejected with `LLMError` (231 on 429, 31 on timeouts) (`deliveries/01a28f57-….jsonl`).
+It came after a full day of runs on the same free keys. Whether sat-3 changed
+anything cannot be read from this run: too few tickets reached a plan. One thing it does show: every money action
+of 1.0.0 that did get a plan went to approval (app answers "approval requested"), although the old limit was
+€300. The 1.0.0 mold is in
+the product repository; the copy in `molds/` is the mold after the change order.
+
+The submitted Larkspur run is the 71 (`01a28f12`): the debrief keeps the best of 9 runs.
+
 ## Routing changes, with reason and measured effect
 
 | Date | Change | Reason (file) | Measured effect (file) |
@@ -28,11 +80,11 @@ What changed between runs, with the proof for each change, is in `docs/JOURNAL.m
 | 16 Dec | The examiner is Groq gpt-oss-120b, a different provider from the builder (`ROLES["examiner"]`) | Checks must not come from the model that writes the code (brief: holdouts) | Every Halden run left out at least one helper that failed the examiner's checks: 2 of 5, 5 of 5, 2 of 7, 3 of 8 (ledger "build stage" lines below) |
 | 16 Dec | A builder's third try goes to Gemini 3.1 Flash-Lite (`builder_fallback`) | A second model with its own free quota | **No measured gain.** Every helper that passed did so on try 1 or 2. No third try passed in any Halden run (ledger notes "N tries") |
 | 16 Dec | App plans: a non-JSON answer is asked again with short timeouts, 30 s then 20 s (`app/engine.py`, `_plan_once`) | Run 1, TK-128: "model answer is not JSON", answered after 184,122 ms (`deliveries/01a27f23-….jsonl`) | Longest answer fell from 184,122 ms in run 1 to 83,865, 67,003 and 77,514 ms in runs 2 to 4 (table below) |
-| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Not measured yet: no graded run has finished since. Both Larkspur runs so far were cut short by Sim Hours outages (`CLAIMS.md` gap 13) |
+| 17 Dec | Answer "deferred" after at most 25 s (`harness/frontdoor.py`, `ANSWER_WITHIN_S`) | Run 4: all 5 late tickets took 43 to 78 s, and no ticket answered within 41 s was late (`deliveries/01a27fd8-….jsonl` against the run 4 debrief) | Not measured yet. The one Larkspur run that finished was lost to the platform: items reached the harness 40 to 70 s after they were sent, against a 60 s deadline (`CLAIMS.md` gap 13) |
 
 ## Changes since Halden run 4 (Thu 17 to Sat 19 Dec)
 
-None of these has been measured in a graded Sim Hours run yet. Where a figure is given, it comes from the
+No graded Sim Hours run has measured these yet: the one Larkspur run that finished lost every ticket on the platform side (above). Where a figure is given, it comes from the
 **practice world**: a pretend pantry client in `standin/` (`pantry_world.py`, `pantry_driver.py`), written from the
 Larkspur preview. It is not Sim Hours, and its answer key gives clues, not graded outcomes (`CLAIMS.md` gap 14).
 
@@ -46,6 +98,11 @@ Larkspur preview. It is not Sim Hours, and its answer key gives clues, not grade
 | fri-1 | Code works out the weekday and time of the virtual clock and gives them to the plan (`app/engine.py`, `_clock`, `facts["clock_by_code"]`) | Practice: a Monday skip was judged to be after a Wednesday cut-off | `tests/test_discovery_policies.py` |
 | fri-1 | The mold prompt's example source is `ask:<persona_id>#<n>` (`harness/mold.py`, `SCHEMA_HINT`) | Practice: the mold cited `ask:rosa`, a name copied from the old example, not a real person | `tests/test_discovery_policies.py` |
 | fri-1 | Tests and the practice runner never reach GitHub (`tests/conftest.py`, `standin/pantry_practice.py`) | Local test runs created stray `pantryloop-*` repositories (`CLAIMS.md` gap 15) | `tests/test_no_github.py`; 61 tests pass |
+| sat-1 | A world answer that fails or times out during discovery costs one question, not the order (`harness/discovery.py`, `SKIP`) | 19 Dec 14:03 EAT run: one `ask_person` hit `httpx.ReadTimeout` and the order was marked failed in the interview stage (harness order store) | In the 16:42 run discovery finished: 36 questions to 4 people (ledger). `tests/test_discovery_policies.py` fails without the change |
+| sat-2 | The app retries a world call that timed out, with growing waits (`app/worldc.py`) | Run `01a28e8a`: 116 of 122 tickets failed on their first `ReadTimeout`, never retried; Sim Hours' advice the same day | Run `01a28f12` scored 71 while 2,436 of 3,917 world calls timed out (app store `tool_calls`); `tests/test_engine.py` |
+| sat-3 | Returns questions only for a returns desk (`harness/discovery.py`, `is_returns_desk`) | Run `01a28f12`: 10 of 39 questions went to returns, each answered "Ask me about anything specific" | `tests/test_discovery_policies.py`. Not measurable in run 3: lost to the model quota (above) |
+| sat-3 | The same amount by the same tool on the same order is not paid again from another ticket (`app/engine.py`, `app/store.py`) | Run `01a28f12`: LK-15 and LK-16 both refunded order LKO-15 12.50 (2 duplicate side effects) | `tests/test_engine.py`. Run 3: 311 of 311 exactly once, but too few tickets reached a plan to count |
+| sat-4 | OpenRouter is a model provider; the app's plan model runs on it (`llm.py`, `.env`) | Run `01a28f57`: the free Gemini plan model stopped after 73 calls and 263 of 309 deliveries failed with `LLMError` | `tests/test_engine.py`; run 4 below |
 
 Practice findings **not** fixed, because they were not proven outside the practice world: a refund outside the
 14-day window when the mold had no policy rule for it, scheduled jobs whose post said "credits issued" after code

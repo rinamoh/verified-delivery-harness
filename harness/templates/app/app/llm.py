@@ -23,6 +23,10 @@ import httpx
 PROVIDERS = {
     "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", ("GEMINI_API_KEY", "GOOGLE_API_KEY")),
     "groq": ("https://api.groq.com/openai/v1", ("GROQ_API_KEY",)),
+    # 19 Dec: the free Gemini quota ran out in Larkspur run 3 (plan model stopped after 73 calls, 263 of 309
+    # tickets failed). 10 Academy gave each trainee an OpenRouter key ($3 a week). Used only by roles set to
+    # "openrouter:<model>", e.g. VDH_MODEL_APP=openrouter:google/gemini-3.1-flash-lite (the same model).
+    "openrouter": ("https://openrouter.ai/api/v1", ("OPENROUTER_API_KEY",)),
     # Final 2 (sandbox): Sim Hours' metered model service. Its address is only known at run time, so it is
     # read from SIMHOURS_MODEL_OPENAI_BASE_URL when a call is made. Used only by roles set to "simhours:<model>".
     "simhours": ("", ("SIMHOURS_MODEL_API_KEY",)),

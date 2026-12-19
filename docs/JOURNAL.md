@@ -387,6 +387,25 @@ The Larkspur runs: on 18 Dec a run was lost to a Sim Hours outage (24 events). O
 and stopped at 14 events while the relay answered 503. Sim Hours raised the limit to 9 attempts. We kept the
 harness running, reported the run, and made no code change during the outage.
 
+That 14:03 run had in fact failed on our side too: the order store showed `failed, interview, ReadTimeout` at
+14:05. One slow answer during discovery stopped the whole order. sat-1 makes such an answer cost one question.
+
+The 16:42 run (`01a28e8a`) scored 39. Our part worked: 36 questions, 9 rules, 4 of 7 helpers through the gate,
+1.0.0 marked complete at 16:46 EAT, 8 of 11 planted bugs caught. Then the platform failed: relay items reached us
+40 to 70 s after sending against a 60 s deadline, the world answered `503 server is busy` and then held calls for
+60 s, and the debrief shows 1 service call for the shift. We reported it with the run id and changed no code.
+
+sat-2 (proven by that run: 116 tickets failed on their first ReadTimeout, never retried; and Sim Hours' own advice):
+a world call that times out is retried with growing waits. The 19:11 run (`01a28f12`) scored 71. The platform was
+still failing for much of it (2,436 timeouts in 3,917 world calls), and the retries carried most tickets through.
+The wrong answers that were ours: approval asked below the old €300 limit, one order refunded twice, a spoiled item
+refunded instead of credited, and 10 discovery questions spent on returns. Listed as gaps 18 to 20.
+
+sat-3 (proven by the 71 run): returns questions only for a returns desk, and no second refund of one order from
+two tickets. The 20:27 run (`01a28f57`) scored 54 with the platform healthy (availability 95), because our free
+model quota ran out: the plan model stopped after 73 calls and 263 of 309 deliveries failed with `LLMError`. We
+stopped there: the quota does not come back before the deadline, and the 71 stands as the best of 9 runs.
+
 ## Lessons
 
 - Read the real data shape before writing the parser. One wrong level (`view` instead of `view.data`) cost
@@ -397,3 +416,4 @@ harness running, reported the run, and made no code change during the outage.
 - Free practice runs are worth it. Run 1 cost nothing and found five bugs before any graded run.
 - Test against a pretend client before a new client, but never treat its answer key as the truth.
 - Tests must never touch real accounts. One missing guard made real repositories on every test run.
+- Count the quota before a run, not only the code. A day of runs on free keys used up the plan model.

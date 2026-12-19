@@ -25,12 +25,17 @@ history, with the debrief line behind each fix, is in `docs/JOURNAL.md`.
 - **Questions fit the client (19 Dec).** Policy pages are read from inside the world's `{ok, data}` answer
   (`_list_in`). Every person gets one open question. Questions are added from the tool names, for example
   subscription, address or kitchen tools, each to the person whose role fits. Returns questions are asked only when
-  the brief or the request talks about returns (`RETURNS_ONLY`).
+  the brief or the request talks about a returns desk, policy, window, label or rules (`is_returns_desk`,
+  `RETURNS_ONLY`). A slow answer costs one question, never the order (sat-1).
 - **The mold.** A model writes the mold: the client's rules as `{id, when, then, source}`, the approval limit and
   channel, hand-off cases and scheduled jobs. Each rule names its source: `ask:<person>#<question number>`,
   `policy:<page> <id>`, `order` or `brief`. Doubts go to `open_questions`. Values the harness picks itself
   (for example the 25 s answer limit) live in code, not in the mold. Marking them in the mold is a known gap
   (`CLAIMS.md`).
+- **Where molds and conversations live.** Each mold is committed as `mold.json` (and `MOLD.md`) in its product
+  repository, next to `docs/discovery.json`. A copy of each graded run's mold is kept in this repository under
+  `molds/<product>.json`. Every discovery question and answer is in `conversations/<order>.jsonl`; an earlier
+  run of the same order is kept as `conversations/<order>-run<n>-<run id>.jsonl`.
 
 ## Stages, routing and why (`harness/build.py`, `harness/llm.py`)
 
@@ -40,6 +45,7 @@ history, with the debrief line behind each fix, is in `docs/JOURNAL.md`.
 | builder, third try | Gemini 3.1 Flash-Lite | A second free quota |
 | examiner | Groq gpt-oss-120b | A different provider from the builder, so the checks are independent |
 | app at run time | Gemini 3.1 Flash-Lite, falling back to Gemma 4 31B | Fast and cheap for one plan per ticket |
+| app at run time, from 19 Dec 21:30 EAT | Gemini 3.1 Flash-Lite through OpenRouter (`openrouter:google/gemini-3.1-flash-lite`), falling back to Groq gpt-oss-120b | The same model on a paid key: the free Gemini quota ran out in Larkspur run 3. Set in `.env` (`VDH_MODEL_APP`, `VDH_MODEL_APP_FALLBACK`), no code path changes |
 
 All models run on free tiers with our own keys. A role set to `simhours:<model>` uses the Sim Hours model service
 instead, for a sandbox. The build path works like this:
@@ -70,6 +76,9 @@ instead, for a sandbox. The build path works like this:
     depend on the model's arithmetic.
   - A world answer of `{ok: false}` that says 503 or "try again" is retried like a timeout, up to 4 times with
     doubling waits.
+  - A world call that times out or is dropped is retried the same way (sat-2). Writes carry our idempotency key,
+    so a retried write happens once.
+  - The same amount, by the same money tool, on the same order is not paid again from a second ticket (sat-3).
 
 ## Deployment and the traffic channel (`harness/traffic.py`)
 
