@@ -63,6 +63,12 @@ class WorldClient:
                 if attempt == 3:
                     raise
                 await asyncio.sleep(1.5 * (attempt + 1))
+            except (httpx.ReadTimeout, httpx.RemoteProtocolError) as e:
+                # Raised as a WorldError naming the timeout, so the engine retries it with growing waits like a 503
+                # (Larkspur run 01a28e8a, 19 Dec: 116 of 122 tickets failed on their first ReadTimeout, never retried;
+                # Sim Hours advice the same day: retry slow world calls with growing waits). Writes carry our
+                # idempotency key, so a retried write is done once.
+                raise WorldError(f"{method}: timeout: {type(e).__name__}") from e
         if r.status_code >= 400:
             raise WorldError(f"{method}: HTTP {r.status_code}: {r.text[:300]}")
         if sid := r.headers.get("mcp-session-id"):

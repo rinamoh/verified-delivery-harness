@@ -393,3 +393,23 @@ def test_defect_refund_stands_when_customer_declined():
     facts = {"helpdesk_get_ticket": {"data": {"body": "They fell apart. I don't want a replacement, refund please."}}}
     assert guard.defect_first(mold, plan, tools, facts) is plan
     assert guard.defect_first(mold, plan, tools, {})["actions"][0]["tool"] == "payments_replacement"
+
+
+def test_a_read_timeout_becomes_a_retryable_world_error():
+    """Larkspur run 01a28e8a: 116 of 122 tickets failed on their first httpx.ReadTimeout, which the engine never
+    retried because it only retries WorldError. Now the timeout is a WorldError that names it."""
+    import httpx
+    from app.worldc import WorldError
+
+    class Hangs:
+        async def post(self, *a, **k):
+            raise httpx.ReadTimeout("")
+
+    wc = WorldClient("http://127.0.0.1:9/mcp", "app-t")
+    wc._http = Hangs()
+    try:
+        asyncio.run(wc._rpc("tools/call", {}))
+    except WorldError as e:
+        assert "timeout" in str(e).lower()
+    else:
+        raise AssertionError("no error")
